@@ -378,6 +378,7 @@ Original paper:
 - ⚠️ Apple Silicon unified memory required for seamless model switching (27GB recommended)
 
 **Roadmap:**
+- 🎯 **Requested direction:** Personality "hall pass" monitor. Persona vectors let you monitor traits as well as control them (Chen et al., 2024). Measure trait expression with the Chen et al. evaluation prompt instead of plotting the coefficient, then add pass/fail thresholds per trait. See [docs/ROADMAP-personality-monitor.md](docs/ROADMAP-personality-monitor.md).
 - 🔮 Add pytest test suite (unit, integration, e2e)
 - 🔮 Split models.py into modular components
 - 🔮 Add database support (PostgreSQL/SQLite)
