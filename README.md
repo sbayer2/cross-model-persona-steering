@@ -145,8 +145,7 @@ python main.py
 open http://127.0.0.1:8000
 
 # kill ongoing process in local host if needed (optional)
-kill -9 $(lsof -ti:8000) 2>/dev/null; sleep 1; lsof -ti:8000 || echo "port
-  8000 free"
+kill -9 $(lsof -ti:8000) 2>/dev/null; sleep 1; lsof -ti:8000 || echo "port 8000 free"
 ```
 
 ### Verifying Metal Acceleration
