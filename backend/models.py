@@ -33,7 +33,8 @@ load_dotenv()
 # Configure logging
 logger = logging.getLogger(__name__)
 
-# Available models - focused on gpt-oss:20b
+# Available models. "role" and "steering_method" are shown in the UI (model hint and Model Info).
+_HF_STEERING = "Activation injection at layer 20 (Chen et al.)"
 AVAILABLE_MODELS = {
     "qwen2.5-7b-instruct": {
         "model_type": "causal_lm",
@@ -41,6 +42,8 @@ AVAILABLE_MODELS = {
         "tokenizer_class": "AutoTokenizer",
         "path": "Qwen/Qwen2.5-7B-Instruct",
         "description": "Qwen2.5-7B-Instruct (7B Parameters) - Research Paper Model",
+        "role": "Vector extraction and direct steering. Ungated, ~15 GB in fp16.",
+        "steering_method": _HF_STEERING,
         "quantization": "none",
         "max_length": 4096,
         "device_map": "auto"
@@ -51,6 +54,8 @@ AVAILABLE_MODELS = {
         "tokenizer_class": "AutoTokenizer",
         "path": "meta-llama/Llama-3.1-8B-Instruct",
         "description": "Llama-3.1-8B-Instruct (8B Parameters, 32 Layers) - Meta AI",
+        "role": "Vector extraction and direct steering. Gated on Hugging Face, ~16 GB in fp16. Needs its own vectors (Qwen vectors are the wrong size).",
+        "steering_method": _HF_STEERING,
         "quantization": "none",  # Disabled for Apple Silicon
         "max_length": 4096,
         "device_map": "auto"
@@ -61,6 +66,8 @@ AVAILABLE_MODELS = {
         "tokenizer_class": "AutoTokenizer",
         "path": "mistralai/Mistral-7B-Instruct-v0.3",
         "description": "Mistral-7B-Instruct-v0.3 (7B Parameters, 32 Layers) - Mistral AI",
+        "role": "Vector extraction and direct steering. Gated on Hugging Face, ~14.5 GB in fp16. Needs its own vectors (Qwen vectors are the wrong size).",
+        "steering_method": _HF_STEERING,
         "quantization": "none",  # Disabled for Apple Silicon
         "max_length": 4096,
         "device_map": "auto"
@@ -72,6 +79,8 @@ AVAILABLE_MODELS = {
         "path": "/Users/sbm4_mac/Desktop/persona_vector_system_V4/models/openai_gpt-oss-20b-Q4_K_M.gguf",  # User will need to set this
         "tokenizer_path": "openai/gpt-oss-20b",  # For tokenizer compatibility
         "description": "GPT-OSS 20B (GGUF) - Metal Accelerated MXFP4",
+        "role": "Steering target only (llama.cpp GGUF on Metal, ~12 GB). Cannot extract vectors; uses another model's vector.",
+        "steering_method": "Sampling parameters only (temperature, top_p, repetition penalty); activations are not modified",
         "quantization": "mxfp4",
         "max_length": 2048,
         "context_length": 4096,
@@ -109,7 +118,9 @@ async def get_available_models():
         {
             "id": model_id,
             "name": config["description"],
-            "type": config["model_type"]
+            "type": config["model_type"],
+            "role": config.get("role", ""),
+            "steering_method": config.get("steering_method", "")
         }
         for model_id, config in AVAILABLE_MODELS.items()
         if config["model_type"] != "info"  # Filter out info-only entries
@@ -981,16 +992,31 @@ def get_model_info(model_id):
         "id": model_id,
         "description": config["description"],
         "model_type": config["model_type"],
+        "source": config["path"],
+        "role": config.get("role", ""),
+        "steering_method": config.get("steering_method", ""),
         "quantization": config.get("quantization", "none"),
         "max_length": config.get("max_length", 2048),
-        "loaded": model_id in _loaded_models
+        "loaded": model_id in _loaded_models,
+        "loaded_models": list(_loaded_models.keys())
     }
-    
+
     if model_id in _loaded_models:
         model = _loaded_models[model_id]
-        info["memory_usage"] = f"~{torch.cuda.memory_allocated() / 1024**3:.1f}GB"
-        info["device"] = str(model.device) if hasattr(model, 'device') else "unknown"
-    
+        if config["model_type"] == "gguf":
+            info["device"] = "Metal (llama.cpp)" if config.get("gpu_layers", 0) != 0 else "CPU (llama.cpp)"
+        else:
+            info["device"] = str(model.device) if hasattr(model, "device") else "unknown"
+            model_config = getattr(model, "config", None)
+            if model_config is not None:
+                info["num_layers"] = getattr(model_config, "num_hidden_layers", None)
+                info["hidden_size"] = getattr(model_config, "hidden_size", None)
+                info["dtype"] = str(getattr(model, "dtype", "")).replace("torch.", "")
+            if torch.cuda.is_available():
+                info["memory_usage"] = f"~{torch.cuda.memory_allocated() / 1024**3:.1f} GB (CUDA)"
+            elif torch.backends.mps.is_available():
+                info["memory_usage"] = f"~{torch.mps.current_allocated_memory() / 1024**3:.1f} GB (MPS)"
+
     return info
 
 def unload_model(model_id):

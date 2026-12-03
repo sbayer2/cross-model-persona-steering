@@ -74,8 +74,8 @@
                                             <option value="" selected disabled>Select a model</option>
                                             <!-- Models will be populated here -->
                                         </select>
-                                        <div class="form-text">
-                                            GPT-OSS 20B with 4-bit quantization (~10GB VRAM usage)
+                                        <div class="form-text" id="model-select-hint">
+                                            Select a model to see its role and steering method.
                                         </div>
                                     </div>
                                     <div class="mb-3">
@@ -100,7 +100,7 @@
                                     <div class="progress mb-3">
                                         <div class="progress-bar progress-bar-striped progress-bar-animated" role="progressbar" style="width: 0%"></div>
                                     </div>
-                                    <div id="generation-status">Loading model with 4-bit quantization...</div>
+                                    <div id="generation-status">Loading model...</div>
                                 </div>
                                 
                                 <!-- Generation results -->
@@ -143,6 +143,9 @@
                                             <option value="" selected disabled>Select a model</option>
                                             <!-- Models will be populated here -->
                                         </select>
+                                        <div class="form-text" id="test-model-select-hint">
+                                            Select a model to see its role and steering method.
+                                        </div>
                                     </div>
                                     <div class="mb-3">
                                         <label for="test-trait-select" class="form-label">Personality Trait</label>

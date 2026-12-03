@@ -57,6 +57,9 @@ class PersonaVectorSystem {
                 document.getElementById('test-model-select')
             ];
 
+            this.models = {};
+            data.models.forEach(model => { this.models[model.id] = model; });
+
             modelSelects.forEach(select => {
                 select.innerHTML = '<option value="" selected disabled>Select a model</option>';
                 data.models.forEach(model => {
@@ -65,6 +68,11 @@ class PersonaVectorSystem {
                     option.textContent = model.name;
                     select.appendChild(option);
                 });
+                if (!select.dataset.hintBound) {
+                    select.addEventListener('change', () => this.updateModelHint(select));
+                    select.dataset.hintBound = 'true';
+                }
+                this.updateModelHint(select);
             });
         } catch (error) {
             console.error('Error loading models:', error);
@@ -290,7 +298,7 @@ class PersonaVectorSystem {
             
             // Update status based on progress
             if (progress < 20) {
-                statusElement.textContent = 'Loading model with 4-bit quantization...';
+                statusElement.textContent = 'Loading model...';
             } else if (progress < 50) {
                 statusElement.textContent = 'Extracting activations from transformer layers...';
             } else if (progress < 80) {
@@ -680,34 +688,80 @@ class PersonaVectorSystem {
         this.currentVector = null;
     }
 
+    updateModelHint(select) {
+        const hint = document.getElementById(`${select.id}-hint`);
+        if (!hint) return;
+        const model = this.models && this.models[select.value];
+        if (!model) {
+            hint.textContent = 'Select a model to see its role and steering method.';
+            return;
+        }
+        hint.textContent = `${model.role} Steering: ${model.steering_method}.`;
+    }
+
+    getSelectedModelId() {
+        // Prefer the dropdown on the tab that is currently open, then the other tab's dropdown.
+        const testTabActive = document.getElementById('test-tab')?.classList.contains('active');
+        const order = testTabActive
+            ? ['test-model-select', 'model-select']
+            : ['model-select', 'test-model-select'];
+        for (const id of order) {
+            const value = document.getElementById(id)?.value;
+            if (value) return value;
+        }
+        return null;
+    }
+
     async showModelInfo() {
         const modal = new bootstrap.Modal(document.getElementById('modelInfoModal'));
         const content = document.getElementById('modelInfoContent');
-        
+
         content.innerHTML = 'Loading model information...';
         modal.show();
-        
+
         try {
-            const response = await fetch('/api/models/gpt-oss-20b/info');
+            let modelId = this.getSelectedModelId();
+            if (!modelId) {
+                // Nothing selected: fall back to whichever model the backend has loaded.
+                const anyId = this.models ? Object.keys(this.models)[0] : null;
+                if (anyId) {
+                    const probe = await (await fetch(`/api/models/${anyId}/info`)).json();
+                    modelId = (probe.loaded_models || [])[0] || null;
+                }
+            }
+            if (!modelId) {
+                content.innerHTML = '<p>Select a model in the <strong>Generate Vector</strong> or <strong>Test Vector</strong> tab, then open Model Info again.</p>';
+                return;
+            }
+
+            const response = await fetch(`/api/models/${encodeURIComponent(modelId)}/info`);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const info = await response.json();
-            
+            const row = (label, value) => value === undefined || value === null || value === ''
+                ? '' : `<p class="mb-1"><strong>${label}:</strong> ${value}</p>`;
+
             content.innerHTML = `
+                <h6 class="mb-1">${info.description}</h6>
+                <p class="text-muted small mb-3">${info.source}</p>
                 <div class="row">
                     <div class="col-md-6">
-                        <p><strong>Model ID:</strong> ${info.id}</p>
-                        <p><strong>Type:</strong> ${info.model_type}</p>
-                        <p><strong>Quantization:</strong> ${info.quantization}</p>
-                        <p><strong>Max Length:</strong> ${info.max_length} tokens</p>
+                        ${row('Model ID', info.id)}
+                        ${row('Type', info.model_type === 'gguf' ? 'GGUF (llama.cpp)' : 'Hugging Face causal LM')}
+                        ${row('Quantization', info.quantization)}
+                        ${row('Max Length', `${info.max_length} tokens`)}
                     </div>
                     <div class="col-md-6">
-                        <p><strong>Status:</strong> ${info.loaded ? 'Loaded' : 'Not loaded'}</p>
-                        <p><strong>Memory Usage:</strong> ${info.memory_usage || 'N/A'}</p>
-                        <p><strong>Device:</strong> ${info.device || 'N/A'}</p>
+                        ${row('Status', info.loaded ? 'Loaded' : 'Not loaded (loads on first use)')}
+                        ${row('Device', info.device)}
+                        ${row('Layers', info.num_layers)}
+                        ${row('Hidden size', info.hidden_size)}
+                        ${row('Precision', info.dtype)}
+                        ${row('Memory', info.memory_usage)}
                     </div>
                 </div>
-                <div class="quantization-info">
-                    <strong>4-bit Quantization:</strong> Model uses BitsAndBytesConfig with NF4 quantization 
-                    to reduce memory usage from ~40GB to ~10GB while maintaining performance.
+                <div class="alert alert-light border mt-3 mb-0 small">
+                    <p class="mb-1"><strong>Role:</strong> ${info.role}</p>
+                    <p class="mb-0"><strong>Steering:</strong> ${info.steering_method}</p>
                 </div>
             `;
         } catch (error) {
