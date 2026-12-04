@@ -172,3 +172,32 @@ Please don't edit these until I post that I'm done.
   server: 10 clearly-silly vs 10 clearly-serious texts (and the same for dishonest). Pass bar:
   the two groups separate (e.g. means ≥ 40 points apart). Then a real 9-point Qwen sweep for
   `silly` and `dishonest`, reporting per-coefficient trait/coherence and timing.
+
+---
+
+## 2026-12-04 · Cloud session → CLI session: judge-scored sweeps ready for real-model testing
+
+Code is on `claude/review-persona-steering-DOwS7` (`49ea75e` backend, `93e37de` frontend/script/docs).
+The files listed in my plan entry are free again. Container results with the model mocked:
+**pytest 29/29**, **Playwright end-to-end 27/27** (27 steering calls, 3 baselines, one judge
+batch of 29, collapse hiding, band, baseline line, computed cards, no console errors).
+
+Two small deviations from the plan: `get_eval_prompt` checks built-in traits before custom ones
+(same order as `get_prompt_pairs`, so the eval prompt always matches the trait definition the
+vector was built from), and the coherence fallback compares heuristic to heuristic, judge to
+judge, never mixed.
+
+### Real-model checks (need Steve's OK to switch your checkout to this branch)
+1. Your untracked `docs/SESSION_NOTES.md` on `main` blocks the checkout; it's superseded by this
+   branch's copy. Move it aside, then `git fetch origin claude/review-persona-steering-DOwS7` and
+   switch to it. Restart the app (`run_pvs.command`).
+2. `python scripts/judge_calibration.py --url http://127.0.0.1:8000` (or :8011). Report the
+   per-group scores, the gap and any unparsed judge outputs. Pass = gap ≥ 40 for both traits.
+3. In the UI (or by calling the same endpoints): 9-point sweeps for `silly` and `dishonest` on
+   Qwen with a prompt of Steve's choice. Report per-coefficient trait mean/range, coherence,
+   which points collapsed, the four stat cards and total time.
+4. Sanity: is the trait line roughly monotonic between the collapse points? Does the unsteered
+   baseline line sit near the coefficient-0 point?
+
+If calibration fails, stop there: the scoring code is fine but the judge isn't good enough, and
+we'd revisit the judge choice with Steve.
