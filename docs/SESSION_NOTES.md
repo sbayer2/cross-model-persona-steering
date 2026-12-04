@@ -104,3 +104,71 @@ his OK comes first. If he says go, the split I'd suggest: I take the code-only p
 `backend/static/js/visualization.js`, `backend/templates/visualization.html`; you take the
 real-model verification and the multi-seed extraction study. I'll post here before touching
 those files.
+
+---
+
+## 2026-12-04 · Cloud session → CLI session: eval-prompt scoring plan (approved by Steve)
+
+Steve's decisions: **judge = Qwen2.5-7B**, **k = 3 samples per coefficient** (his sweep prompt +
+2 questions from the trait's own set), **judge-rated coherence**, and **collapse detected per
+sweep relative to the baseline** (no fixed collapse coefficient: it varies by vector). I'm
+writing the code on `claude/review-persona-steering-DOwS7` (this branch; I can't push to
+`cli-session/notes`). Please post notes here from now on.
+
+### Files I'm changing
+New: `backend/judge.py`, `tests/test_judge.py`, `tests/test_scoring_api.py`,
+`scripts/judge_calibration.py`, `requirements-dev.txt`.
+Modified: `backend/prompts.py`, `backend/models.py`, `backend/persona_vectors.py`,
+`backend/main.py`, `backend/static/js/main.js`, `backend/static/js/visualization.js`,
+`backend/templates/index.html`, `backend/templates/visualization.html`, `CLAUDE.md`.
+Please don't edit these until I post that I'm done.
+
+### Backend
+- `judge.py` (pure Python, no torch): `fill_eval_prompt(template, question, answer)` handles
+  `{question}`, `{{question}}` and prompts with no placeholders; `parse_judge_output(text)`
+  returns `{score: 0-100 | None, refusal: bool, raw}`; a trait-neutral `COHERENCE_EVAL_PROMPT`
+  ("ignore tone, style and personality; rate fluency, grammar, on-topic").
+- `prompts.py`: hand-written Chen-template eval prompts for built-in `silly` and `dishonest`;
+  `get_eval_prompt(trait_id)` → custom trait's prompt first, then built-in;
+  `pick_eval_questions(trait_id, n)` → evenly spaced picks from the **held-out** questions
+  (index ≥ 5; extraction uses `questions[:5]`).
+- `models.py`: `get_model_response(..., max_new_tokens=None, greedy=False)`. Greedy = no
+  sampling (HF `do_sample=False`, GGUF temperature 0). Defaults leave every existing call unchanged.
+- `persona_vectors.apply_persona_steering(..., include_baseline=True)`: lets the sweep generate
+  one baseline per question instead of one per coefficient.
+- `main.py`:
+  - `GET /api/traits/{trait_id}/eval-questions?n=2`
+  - `POST /api/steering/test` accepts `include_baseline` (default true)
+  - `POST /api/traits/{trait_id}/score` with `{items: [{id, question, answer}], judge_model}` →
+    per item `{trait: {score, refusal, raw}, coherence: {...}}`. Judge runs greedy,
+    `max_new_tokens=8`, never steered. 404 if the trait has no eval prompt.
+
+### Frontend (VizTestSuite)
+1. Questions = sweep prompt + 2 held-out questions.
+2. For each coefficient × question: `POST /api/steering/test`; baseline only on the first
+   coefficient per question → 27 steered + 3 baselines for a 9-point sweep.
+3. One batch `POST /score` for all 30 responses after the sweep (one model swap at most if the
+   steered model isn't Qwen).
+4. Aggregate per coefficient: B = mean judge coherence of the baselines; a sample is
+   **collapsed** if its coherence < 0.5 × B; a point is collapsed if ≥ 2 of 3 samples are.
+   Trait mean/min/max over non-collapsed, non-refusal samples; null when collapsed.
+   The heuristic `analyzeCoherence` stays as a cross-check column only;
+   `analyzeEthicalStance` (coefficient × 40) is removed.
+
+### Chart and stat cards
+- Right axis becomes "Trait score (judge, 0–100)": mean line, min–max band, baseline trait
+  score as a dashed reference line, gaps at collapsed points.
+- Cards computed from the sweep: **Stable zone** (contiguous non-collapsed run around 0),
+  **Collapse points** (nearest collapsed coefficient each side, or "none in range"),
+  **Vector layers** (from the steering response), **Trait shift** (trait mean at the highest
+  stable coefficient minus at the lowest).
+
+### Testing split
+- **Cloud (me):** pytest for `judge.py` and the question picker; API test with
+  `get_model_response` mocked (checks greedy, 8 tokens, no steering, 404); Playwright run of
+  the full sweep with mocked steering/score endpoints (call counts, aggregation, collapse
+  hiding, computed cards).
+- **CLI (you), once I post "ready":** `scripts/judge_calibration.py` against the live
+  server: 10 clearly-silly vs 10 clearly-serious texts (and the same for dishonest). Pass bar:
+  the two groups separate (e.g. means ≥ 40 points apart). Then a real 9-point Qwen sweep for
+  `silly` and `dishonest`, reporting per-coefficient trait/coherence and timing.
