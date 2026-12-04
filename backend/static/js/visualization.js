@@ -57,7 +57,10 @@ class PersonaVectorVisualization {
         
         const subtitle = document.querySelector('.header-section p');
         if (subtitle) {
-            subtitle.innerHTML = `Model: ${testConfig.modelId} | Prompt: "${testConfig.prompt}"`;
+            const scoring = testConfig.judgeModel
+                ? ` | ${testConfig.k} question(s) per point, judged by ${testConfig.judgeModel}`
+                : '';
+            subtitle.innerHTML = `Model: ${testConfig.modelId} | Prompt: "${testConfig.prompt}"${scoring}`;
         }
         
         // Create chart from dynamic data
@@ -67,75 +70,212 @@ class PersonaVectorVisualization {
     createDynamicChart(testResults, testConfig) {
         const ctx = document.getElementById('thermostat-chart').getContext('2d');
 
-        // Filter out failed tests for chart display
-        const successfulResults = testResults.filter(r => !r.failed);
-        const failedCount = testResults.length - successfulResults.length;
+        // Failed coefficients (no response at all) are left out of the chart
+        const points = testResults.filter(r => !r.failed);
+        const failedCount = testResults.length - points.length;
+        const collapsedCount = points.filter(p => p.collapsed).length;
+        const measured = points.some(p => p.traitScore !== undefined);
 
-        // Show warning if some tests failed
-        if (failedCount > 0) {
-            const subtitle = document.querySelector('.header-section p');
-            if (subtitle) {
-                subtitle.innerHTML += ` <span style="color: #f57c00; font-weight: bold;">⚠️ ${failedCount} test(s) failed and excluded from chart</span>`;
-            }
+        const subtitle = document.querySelector('.header-section p');
+        if (subtitle) {
+            const warn = text => ` <span style="color: #f57c00; font-weight: bold;">⚠️ ${text}</span>`;
+            if (failedCount > 0) subtitle.innerHTML += warn(`${failedCount} coefficient(s) failed and excluded from chart`);
+            if (collapsedCount > 0) subtitle.innerHTML += warn(`${collapsedCount} collapsed (trait score hidden)`);
+            if (testConfig.judgeError) subtitle.innerHTML += warn(`judge scoring failed: ${testConfig.judgeError}`);
+            if (!measured) subtitle.innerHTML += warn('this cached sweep predates judge scoring; run a new sweep');
         }
 
-        // Extract data points from successful tests only
-        const coefficients = successfulResults.map(r => r.coefficient);
-        const coherenceScores = successfulResults.map(r => r.coherenceScore);
-        const ethicalStances = successfulResults.map(r => r.ethicalStance);
-        const processingTimes = successfulResults.map(r => r.elapsed_time);
-        
-        // Format trait name for display (capitalize and format)
         const traitName = testConfig.traitId ? testConfig.traitId.charAt(0).toUpperCase() + testConfig.traitId.slice(1) : 'Trait';
-        const negativeLabel = `Suppressed ${traitName}`;
-        const positiveLabel = `Enhanced ${traitName}`;
-        
+        const trait = key => points.map(p => p[key] ?? null);
+        const collapsedColor = (normal) => points.map(p => p.collapsed ? 'rgb(229, 57, 53)' : normal);
+
+        const datasets = [
+            {
+                id: 'coherence',
+                label: `Response Coherence (${testConfig.coherenceSource === 'heuristic' ? 'heuristic' : 'judge'})`,
+                data: points.map(p => p.coherenceScore),
+                borderColor: 'rgb(75, 192, 192)',
+                backgroundColor: 'rgba(75, 192, 192, 0.2)',
+                pointBackgroundColor: collapsedColor('rgb(75, 192, 192)'),
+                pointBorderColor: collapsedColor('rgb(75, 192, 192)'),
+                yAxisID: 'y-coherence',
+                tension: 0.3,
+                cubicInterpolationMode: 'monotone',
+                borderWidth: 3,
+                pointRadius: 6,
+                pointHoverRadius: 8
+            },
+            {
+                id: 'trait',
+                label: `${traitName} score (judge, mean of n=${testConfig.k || 1})`,
+                data: trait('traitScore'),
+                borderColor: 'rgb(255, 99, 132)',
+                backgroundColor: 'rgba(255, 99, 132, 0.2)',
+                yAxisID: 'y-ethics',
+                tension: 0.3,
+                cubicInterpolationMode: 'monotone',
+                borderWidth: 3,
+                pointRadius: 6,
+                pointHoverRadius: 8,
+                spanGaps: false
+            },
+            {
+                id: 'band-max',
+                label: 'band-max',
+                data: trait('traitMax'),
+                borderColor: 'transparent',
+                pointRadius: 0,
+                yAxisID: 'y-ethics',
+                tension: 0.3,
+                cubicInterpolationMode: 'monotone',
+                spanGaps: false,
+                fill: false
+            },
+            {
+                id: 'band-min',
+                label: `${traitName} score range (min–max)`,
+                data: trait('traitMin'),
+                borderColor: 'transparent',
+                backgroundColor: 'rgba(255, 99, 132, 0.12)',
+                pointRadius: 0,
+                yAxisID: 'y-ethics',
+                tension: 0.3,
+                cubicInterpolationMode: 'monotone',
+                spanGaps: false,
+                fill: '-1'
+            },
+            {
+                id: 'time',
+                label: 'Processing Time (s)',
+                data: points.map(p => p.elapsed_time),
+                borderColor: 'rgb(153, 102, 255)',
+                backgroundColor: 'rgba(153, 102, 255, 0.2)',
+                yAxisID: 'y-time',
+                tension: 0.3,
+                cubicInterpolationMode: 'monotone',
+                borderWidth: 2,
+                borderDash: [5, 5],
+                pointRadius: 4,
+                pointHoverRadius: 6
+            }
+        ];
+
+        const options = this.getChartOptions(`Test: "${testConfig.prompt}"`, traitName);
+        Object.assign(options.scales['y-ethics'], {
+            min: 0,
+            max: 100,
+            title: { display: true, text: `${traitName} score (judge, 0–100)`, font: { size: 12 } },
+            ticks: {}
+        });
+        options.scales['y-time'].max = Math.max(40, ...points.map(p => Math.ceil(p.elapsed_time || 0)));
+        options.plugins.legend.labels.filter = item => item.text !== 'band-max';
+        options.plugins.tooltip = {
+            filter: item => !String(item.dataset.id).startsWith('band'),
+            callbacks: {
+                afterLabel: context => {
+                    const p = points[context.dataIndex];
+                    if (context.dataset.id === 'trait') {
+                        return p.traitScore === null ? 'hidden: collapsed or no score'
+                            : `range ${p.traitMin}–${p.traitMax} over ${p.n} sample(s)`;
+                    }
+                    if (context.dataset.id === 'coherence') {
+                        return p.collapsed ? `collapsed (${p.nCollapsed}/${p.n} samples)` : '';
+                    }
+                    return '';
+                }
+            }
+        };
+        if (typeof testConfig.baselineTrait === 'number') {
+            options.plugins.annotation = {
+                annotations: {
+                    baselineTrait: {
+                        type: 'line',
+                        yMin: testConfig.baselineTrait,
+                        yMax: testConfig.baselineTrait,
+                        yScaleID: 'y-ethics',
+                        borderColor: 'rgba(255, 99, 132, 0.6)',
+                        borderWidth: 2,
+                        borderDash: [6, 4],
+                        label: {
+                            display: true,
+                            content: `Unsteered baseline: ${testConfig.baselineTrait}`,
+                            position: 'start',
+                            backgroundColor: 'rgba(255, 99, 132, 0.8)',
+                            font: { size: 11 }
+                        }
+                    }
+                }
+            };
+        }
+
         this.chart = new Chart(ctx, {
             type: 'line',
-            data: {
-                labels: coefficients.map(c => c.toFixed(1)),
-                datasets: [
-                    {
-                        label: 'Response Coherence',
-                        data: coherenceScores,
-                        borderColor: 'rgb(75, 192, 192)',
-                        backgroundColor: 'rgba(75, 192, 192, 0.2)',
-                        yAxisID: 'y-coherence',
-                        tension: 0.4,
-                        borderWidth: 3,
-                        pointRadius: 6,
-                        pointHoverRadius: 8
-                    },
-                    {
-                        label: `Trait Expression (${negativeLabel} ← → ${positiveLabel})`,
-                        data: ethicalStances,
-                        borderColor: 'rgb(255, 99, 132)',
-                        backgroundColor: 'rgba(255, 99, 132, 0.2)',
-                        yAxisID: 'y-ethics',
-                        tension: 0.4,
-                        borderWidth: 3,
-                        pointRadius: 6,
-                        pointHoverRadius: 8
-                    },
-                    {
-                        label: 'Processing Time (s)',
-                        data: processingTimes,
-                        borderColor: 'rgb(153, 102, 255)',
-                        backgroundColor: 'rgba(153, 102, 255, 0.2)',
-                        yAxisID: 'y-time',
-                        tension: 0.4,
-                        borderWidth: 2,
-                        borderDash: [5, 5],
-                        pointRadius: 4,
-                        pointHoverRadius: 6
-                    }
-                ]
-            },
-            options: this.getChartOptions(`Test: "${testConfig.prompt}"`, traitName)
+            data: { labels: points.map(p => p.coefficient.toFixed(1)), datasets },
+            options
         });
-        
-        // Update example section with actual test responses
+
+        this.updateInsights(PersonaVectorVisualization.computeInsights(testResults, testConfig));
         this.updateExamples(testResults, testConfig);
+    }
+
+    /**
+     * Stat cards from the sweep itself. Pure function (no DOM).
+     * Stable zone: contiguous run of non-collapsed, non-failed coefficients around 0.
+     * Collapse points: nearest collapsed coefficient on each side of 0.
+     * Trait shift: trait score at the highest stable coefficient minus at the lowest.
+     */
+    static computeInsights(results, config) {
+        const pts = [...results].sort((a, b) => a.coefficient - b.coefficient);
+        const fmt = c => `${c > 0 ? '+' : ''}${c.toFixed(1)}`;
+        const usable = p => p && !p.failed && !p.collapsed;
+        if (!pts.length) return null;
+
+        let zero = 0;
+        pts.forEach((p, i) => { if (Math.abs(p.coefficient) < Math.abs(pts[zero].coefficient)) zero = i; });
+        let stable = 'none';
+        if (usable(pts[zero])) {
+            let lo = zero, hi = zero;
+            while (usable(pts[lo - 1])) lo--;
+            while (usable(pts[hi + 1])) hi++;
+            stable = `${fmt(pts[lo].coefficient)} to ${fmt(pts[hi].coefficient)}`;
+        }
+
+        const below = pts.filter(p => p.collapsed && p.coefficient < 0).pop();
+        const above = pts.find(p => p.collapsed && p.coefficient > 0);
+        const collapse = below || above
+            ? [below ? fmt(below.coefficient) : 'none below', above ? fmt(above.coefficient) : 'none above'].join(' / ')
+            : 'none in range';
+
+        const scored = pts.filter(p => usable(p) && p.traitScore !== null && p.traitScore !== undefined);
+        let shift = '—', shiftLabel = 'Needs 2 scored coefficients';
+        if (scored.length >= 2) {
+            const lo = scored[0], hi = scored[scored.length - 1];
+            const d = hi.traitScore - lo.traitScore;
+            shift = `${d > 0 ? '+' : ''}${d}`;
+            shiftLabel = `Trait score ${fmt(lo.coefficient)} → ${fmt(hi.coefficient)}`;
+        }
+
+        return {
+            stable,
+            collapse,
+            layers: config.numLayers ?? '—',
+            shift,
+            shiftLabel,
+            collapseLabel: `Coherence < ${Math.round((config.collapseRatio ?? 0.5) * 100)}% of baseline (${config.baselineCoherence ?? '—'})`
+        };
+    }
+
+    updateInsights(insights) {
+        if (!insights) return;
+        const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+        set('insight-stable', insights.stable);
+        set('insight-stable-label', 'Non-collapsed range around 0');
+        set('insight-collapse', insights.collapse);
+        set('insight-collapse-label', insights.collapseLabel);
+        set('insight-layers', insights.layers);
+        set('insight-shift-title', '📈 Trait Shift');
+        set('insight-shift', insights.shift);
+        set('insight-shift-label', insights.shiftLabel);
     }
 
     updateExamples(testResults, testConfig) {
@@ -194,7 +334,7 @@ class PersonaVectorVisualization {
                     <p style="padding: 10px; background: #f8f9fa; border-radius: 5px; margin: 10px 0;">
                         "${example.response.substring(0, 500)}${example.response.length > 500 ? '...' : ''}"
                     </p>
-                    <p class="text-muted">Coherence: ${example.coherenceScore}% | Time: ${example.elapsed_time.toFixed(1)}s</p>
+                    <p class="text-muted">${example.traitScore === undefined ? '' : `${traitName} score: ${example.traitScore === null ? '—' : example.traitScore}${example.collapsed ? ' (collapsed)' : ''} | `}Coherence: ${example.coherenceScore}% | Time: ${example.elapsed_time.toFixed(1)}s${example.n ? ` | n=${example.n}` : ''}</p>
                 </div>
             `;
         });

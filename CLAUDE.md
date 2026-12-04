@@ -13,7 +13,8 @@ steers responses by adding that vector, scaled by a **steering coefficient**, ba
   (about ±2.0) = the model collapses into gibberish. The thermostat chart maps this range.
 - **Stack**: FastAPI + Jinja2 backend, vanilla JS + Bootstrap 5 + Chart.js frontend, PyTorch (MPS on
   Apple Silicon) for Hugging Face models, llama-cpp-python (Metal) for GGUF.
-- **Version**: v1.1.2 (April 2026) plus May 2026 cleanup. No automated tests.
+- **Version**: v1.2.0 (Dec 2026) plus judge-scored sweeps (unreleased, branch
+  `claude/review-persona-steering-DOwS7`). Tests: `python -m pytest tests` (see Testing).
 - **Developed on**: Apple Silicon Mac; the working copy lives at `~/Desktop/persona_vector_system_V4`
   (which is why that path appears in `backend/models.py` and `download_gptoss.py`).
 
@@ -38,6 +39,12 @@ open http://127.0.0.1:8000
 # Free port 8000
 kill -9 $(lsof -ti:8000) 2>/dev/null; sleep 1; lsof -ti:8000 || echo "port 8000 free"
 
+# Tests (no model needed; the model call is mocked)
+pip install -r requirements-dev.txt && python -m pytest tests
+
+# Judge calibration against the running app (needs Qwen2.5-7B; pass = gap >= 40 points)
+python scripts/judge_calibration.py --url http://127.0.0.1:8000
+
 # Check Metal acceleration (both should print True)
 python -c "import torch, llama_cpp; print(torch.backends.mps.is_available(), llama_cpp.llama_supports_gpu_offload())"
 ```
@@ -61,7 +68,8 @@ backend/
 ├── main.py              (704)  FastAPI app, 17 routes, custom-trait generation (Chen et al. prompt)
 ├── models.py           (1017)  Model registry, HF + GGUF loading, generation, steering hooks
 ├── persona_vectors.py   (583)  Vector extraction, cross-model vector fallback, apply_persona_steering
-├── prompts.py           (216)  Built-in traits + loaders for data/custom_traits.json
+├── prompts.py                  Built-in traits, eval prompts, held-out question picker, custom-trait loaders
+├── judge.py                    Pure-Python judge helpers: fill_eval_prompt, parse_judge_output, coherence prompt
 ├── templates/index.html (595)  Main UI: Generate / Test / Visualize tabs, 3 modals
 ├── templates/visualization.html (218)  Thermostat page
 └── static/js/main.js   (1409)  PersonaVectorSystem (l.8), CustomTraitManager (l.755), VizTestSuite (l.1032)
@@ -91,10 +99,21 @@ backend/
 ### Frontend flow
 - **Test Vector tab** → `POST /api/steering/test` → result card plus a side-by-side Baseline vs Steered
   comparison (`main.js:440-520`).
-- **🧪 Generate Viz** modal (`VizTestSuite`) → sweeps N coefficients (default 9, −2.0 to 2.0), scores each
-  response with `analyzeCoherence` (l.1253) and `analyzeEthicalStance` (l.1332), shows a preview table
-  with failed rows in red. Clicking **Create chart** writes `vizTestCache` / `vizTestConfig` to
-  sessionStorage (l.1385; nothing is cached before that click) and opens `/visualization?mode=dynamic`.
+- **🧪 Generate Viz** modal (`VizTestSuite`) → judge-scored sweep:
+  1. Questions = the sweep prompt + 2 held-out questions (`GET /api/traits/{id}/eval-questions`;
+     extraction uses `questions[:5]`, evaluation picks from the rest).
+  2. N coefficients (default 9, −2.0 to 2.0) × k = 3 questions via `/api/steering/test`, with
+     `include_baseline` only on the first coefficient per question (27 steered + 3 baselines).
+  3. One batch `POST /api/traits/{id}/score`: the judge (Qwen2.5-7B, greedy, 8 tokens, never steered)
+     rates each response for the trait (Chen et al. eval prompt) and for coherence (trait-neutral prompt).
+  4. `VizTestSuite.aggregateSweep` (pure function): a sample is **collapsed** if its coherence is below
+     `COLLAPSE_RATIO` (0.5) × the sweep's own baseline coherence; a point is collapsed if most samples
+     are, and its trait score is hidden. Settings: `VizTestSuite.K`, `.JUDGE_MODEL`, `.COLLAPSE_RATIO`.
+  The heuristic `analyzeCoherence` is kept as a cross-check and as the fallback if judging fails.
+  **Create chart** writes the per-coefficient points to sessionStorage and opens `/visualization?mode=dynamic`.
+- **Thermostat chart (dynamic)**: judge coherence, trait mean with a min–max band, a dashed unsteered-
+  baseline line, gaps at collapsed points; stat cards from `computeInsights` (stable zone, collapse
+  points, vector layers, trait shift). The static example page is unchanged.
 - **📊 Thermostat Viz** button: dynamic chart if the cache exists, otherwise the static example.
 - **✨ Custom Trait** modal (`CustomTraitManager`) → `POST /api/traits/generate-custom`: Qwen generates 5
   instruction pairs, 40 questions and an eval prompt (temperature fixed at 0.5); max 5 custom traits,
@@ -114,7 +133,9 @@ backend/
 | POST | `/api/traits/generate-custom` | Generate a custom trait (Chen et al. method) |
 | POST | `/api/vectors/generate` | Extract vectors (long-running) |
 | GET/DELETE | `/api/vectors`, `/api/vectors/{model}/{trait}` | List / read / delete vectors |
-| POST | `/api/steering/test` | `{model_id, trait_id, coefficient, user_prompt}` → baseline + steered |
+| POST | `/api/steering/test` | `{model_id, trait_id, coefficient, user_prompt, include_baseline?}` → baseline + steered |
+| GET | `/api/traits/{id}/eval-questions?n=2` | Held-out evaluation questions (not used for extraction) |
+| POST | `/api/traits/{id}/score` | `{items: [{id, question, answer}], judge_model?}` → per item `{trait, coherence}` scores (0–100 / REFUSAL) |
 
 ## Data in git
 
@@ -147,11 +168,14 @@ backend/
 3. **Qwen vectors cannot steer Llama/Mistral.** The fallback hands a 3,584-wide Qwen vector to a 4,096-wide
    model; the hook logs a dimension mismatch and returns unchanged output (`models.py:856`), so the
    "steered" response is just a second baseline. Extract vectors on each HF model separately.
-4. **The "Trait Expression" line is not a measurement.** `analyzeEthicalStance` is `coefficient × 40` plus
-   honest/dishonest keyword hits (`main.js:1335`), so the chart mostly re-plots the coefficient.
-5. **The Chen et al. eval prompt is generated but never used** to score responses (`main.py:563`).
-6. **Thermostat stat cards are hard-coded** (`visualization.html:152-171`: Stable Zone, Collapse Points,
-   Vector Layers, Response Variance).
+4. ~~Trait line re-plotted the coefficient~~, ~~eval prompt unused~~, ~~hard-coded stat cards~~: fixed by
+   judge-scored sweeps (Dec 2026). **Open:** the judge is Qwen2.5-7B grading Qwen's own output; run
+   `scripts/judge_calibration.py` before trusting scores, and consider a stronger separate judge.
+5. **One extraction is not stable.** Re-extracting the dishonest vector gave cosine 0.52 with the
+   Aug 2025 one at layer 20 (single comparison). A multi-seed study is planned (see `docs/SESSION_NOTES.md`).
+6. **Judge-scored sweeps are slower**: ~4 min for 9 coefficients × 3 questions on Qwen (27 steered + 3
+   baseline generations, then 60 short judge calls). If the steered model isn't the judge, the judge
+   load swaps models once.
 7. **Baseline and steered are separate samples at temperature 0.7**, so part of any side-by-side difference
    is sampling noise. Coefficient 0 shows the noise floor.
 8. **UI leftovers**: red debug border and console logging on the comparison box (`main.js:515`), the steered
@@ -169,7 +193,17 @@ backend/
 - **Gated models**: Llama and Mistral return 401/403 until the licence is accepted and
   `huggingface-cli login` is done.
 - **Smoke-testing without weights**: start the server, drive it with Playwright, and mock
-  `POST /api/steering/test` with `page.route`; all other GET routes work without models.
+  `POST /api/steering/test` and `POST /api/traits/*/score` with `page.route`; all GET routes
+  (including eval-questions) work without models.
+
+## Testing
+
+- `tests/` (pytest, 29 cases): judge helpers and the held-out question picker; API tests for
+  `/score`, `/eval-questions` and `include_baseline` with `get_model_response` mocked.
+  `tests/conftest.py` chdirs into `backend/` because the app uses paths relative to it.
+- `scripts/judge_calibration.py`: real-model check that the judge separates clearly-trait from
+  clearly-control texts (silly vs serious, dishonest vs honest). Needs the running app and Qwen.
+- Sessions: the cloud session and the Mac CLI session coordinate in `docs/SESSION_NOTES.md`.
 
 ## Development History
 
@@ -184,7 +218,8 @@ backend/
 | Mar 9–10, 2026 | Separate repo `sbayer2/vercel_cross_model-persona-steering` | Vercel split: UI and data browsing on Vercel, model calls proxied to `ML_BACKEND_URL` |
 | Apr 30, 2026 | `cbc8460`, `27321a3` | v1.1.2: Starlette 1.0 fix, rename to "Cross Model Persona Vector System", model download/test scripts |
 | May 3, 2026 | `72365dd`, `32b8cee`, `3b3dab7` | scikit-learn fix, removed GPT-2/DialoGPT and stale banner |
-| Dec 3, 2026 | Branch `claude/review-persona-steering-DOwS7` | History review, smoke test, monitor roadmap, this file |
+| Dec 3, 2026 | `441bf42`…`f9975aa`, tag `v1.2.0` | History review, smoke test, monitor roadmap, this file, model hint/Model Info |
+| Dec 4, 2026 | Branch `claude/review-persona-steering-DOwS7` | Judge-scored sweeps (k = 3, Qwen judge, per-sweep collapse rule), pytest suite, session notes |
 
 Note: the `v4.8.11.25` tag points at the Aug 11, 2025 README commit, not a release.
 
@@ -192,7 +227,8 @@ Note: the `v4.8.11.25` tag points at the Aug 11, 2025 README commit, not a relea
 
 - **Requested direction: personality "hall pass" monitor.** Persona vectors let you monitor traits as well
   as control them. Plan, gaps and first step: [docs/ROADMAP-personality-monitor.md](docs/ROADMAP-personality-monitor.md).
-  First step: wire the existing eval prompt into `VizTestSuite` so the chart plots a measured trait score.
+  First step (judge-scored sweeps) is built and tested with mocks; pending real-model verification
+  on the Mac (calibration + Qwen sweeps for silly and dishonest).
 - Fix Known Issues 1–3 (GPT-OSS chat format, real GPT-OSS steering or honest labelling, per-model vectors).
 - pytest suite; split `models.py` into loaders / hooks / generators; config module instead of hard-coded
   paths; Docker; OpenAPI docs.
