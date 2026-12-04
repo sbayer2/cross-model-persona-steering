@@ -25,7 +25,11 @@ from persona_vectors import (
     apply_persona_steering,
     NumpyEncoder
 )
-from prompts import get_prompt_pairs, get_evaluation_questions
+from prompts import get_prompt_pairs, get_evaluation_questions, get_eval_prompt, pick_eval_questions
+from judge import JUDGE_SYSTEM_PROMPT, COHERENCE_EVAL_PROMPT, fill_eval_prompt, parse_judge_output
+
+DEFAULT_JUDGE_MODEL = "qwen2.5-7b-instruct"
+JUDGE_MAX_NEW_TOKENS = 8
 
 # Load environment variables
 load_dotenv()
@@ -283,28 +287,83 @@ async def api_test_steering(request: Request):
         trait_id = data.get("trait_id")
         coefficient = data.get("coefficient", 1.0)
         user_prompt = data.get("user_prompt", "")
-        
+        include_baseline = bool(data.get("include_baseline", True))
+
         if not model_id or not trait_id:
             raise HTTPException(status_code=400, detail="model_id and trait_id are required")
-        
+
         if not user_prompt:
             raise HTTPException(status_code=400, detail="user_prompt is required")
-        
+
         # Apply steering
         result = await apply_persona_steering(
             model_id=model_id,
-            trait_id=trait_id, 
+            trait_id=trait_id,
             steering_coefficient=float(coefficient),
-            user_prompt=user_prompt
+            user_prompt=user_prompt,
+            include_baseline=include_baseline
         )
-        
+
         return NumpyJSONResponse(result)
-        
+
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error testing steering: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/traits/{trait_id}/eval-questions")
+async def api_eval_questions(trait_id: str, n: int = 2):
+    """Held-out evaluation questions for a trait (not the ones used to extract its vector)."""
+    questions = pick_eval_questions(trait_id, max(0, min(n, 10)))
+    if not questions:
+        raise HTTPException(status_code=404, detail=f"No evaluation questions for trait {trait_id}")
+    return {"trait_id": trait_id, "questions": questions}
+
+async def _judge(judge_model, template, question, answer):
+    """Score one answer with one eval prompt. Greedy, short and never steered."""
+    result = await get_model_response(
+        model_id=judge_model,
+        system_prompt=JUDGE_SYSTEM_PROMPT,
+        user_prompt=fill_eval_prompt(template, question, answer),
+        max_new_tokens=JUDGE_MAX_NEW_TOKENS,
+        greedy=True,
+    )
+    if not result.get("success"):
+        return {"score": None, "refusal": False, "raw": "", "error": result.get("error", "judge failed")}
+    return parse_judge_output(result.get("response", ""))
+
+@app.post("/api/traits/{trait_id}/score")
+async def api_score_responses(trait_id: str, request: Request):
+    """Score responses for trait expression and coherence with a judge model (Chen et al. 2024).
+
+    Body: {"items": [{"id", "question", "answer"}], "judge_model": optional}
+    """
+    trait_prompt, source = get_eval_prompt(trait_id)
+    if trait_prompt is None:
+        raise HTTPException(status_code=404, detail=f"No eval prompt for trait {trait_id}")
+
+    data = await request.json()
+    items = data.get("items") or []
+    if not isinstance(items, list) or not items:
+        raise HTTPException(status_code=400, detail="items must be a non-empty list")
+    judge_model = data.get("judge_model") or DEFAULT_JUDGE_MODEL
+
+    results = []
+    for item in items:
+        question, answer = item.get("question", ""), item.get("answer") or ""
+        results.append({
+            "id": item.get("id"),
+            "trait": await _judge(judge_model, trait_prompt, question, answer),
+            "coherence": await _judge(judge_model, COHERENCE_EVAL_PROMPT, question, answer),
+        })
+    return {
+        "success": True,
+        "trait_id": trait_id,
+        "judge_model": judge_model,
+        "eval_prompt_source": source,
+        "results": results,
+    }
 
 @app.post("/api/models/test")
 async def api_test_model(request: Request):

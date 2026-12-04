@@ -356,7 +356,7 @@ def _detach_hooks(hooks):
     for hook in hooks:
         hook.remove()
 
-def _generate_text_response(model, tokenizer, model_id, system_prompt, user_prompt, max_new_tokens=150, persona_vectors=None, steering_coefficient=0.0):
+def _generate_text_response(model, tokenizer, model_id, system_prompt, user_prompt, max_new_tokens=150, persona_vectors=None, steering_coefficient=0.0, greedy=False):
     """
     Generate text response using either HuggingFace or GGUF models with optional persona vector steering.
 
@@ -369,6 +369,7 @@ def _generate_text_response(model, tokenizer, model_id, system_prompt, user_prom
         max_new_tokens: Maximum number of new tokens to generate
         persona_vectors: Dict of layer_name -> numpy vector for steering
         steering_coefficient: Strength of steering (-2.0 to 2.0)
+        greedy: Deterministic decoding (no sampling), e.g. for judge scoring
 
     Returns:
         Generated response text
@@ -381,11 +382,11 @@ def _generate_text_response(model, tokenizer, model_id, system_prompt, user_prom
 
     # Handle GGUF models differently from HuggingFace models
     if model_type == "gguf":
-        return _generate_gguf_response(model, tokenizer, model_id, system_prompt, user_prompt, max_new_tokens, persona_vectors, steering_coefficient)
+        return _generate_gguf_response(model, tokenizer, model_id, system_prompt, user_prompt, max_new_tokens, persona_vectors, steering_coefficient, greedy)
     else:
-        return _generate_hf_response(model, tokenizer, model_id, system_prompt, user_prompt, max_new_tokens, persona_vectors, steering_coefficient, is_trait_generation)
+        return _generate_hf_response(model, tokenizer, model_id, system_prompt, user_prompt, max_new_tokens, persona_vectors, steering_coefficient, is_trait_generation, greedy)
 
-def _generate_gguf_response(model, tokenizer, model_id, system_prompt, user_prompt, max_new_tokens=150, persona_vectors=None, steering_coefficient=0.0):
+def _generate_gguf_response(model, tokenizer, model_id, system_prompt, user_prompt, max_new_tokens=150, persona_vectors=None, steering_coefficient=0.0, greedy=False):
     """Generate response using llama.cpp GGUF model."""
     # Construct the full prompt
     if "gpt-oss" in model_id.lower() or "gpt" in model_id.lower():
@@ -445,7 +446,7 @@ def _generate_gguf_response(model, tokenizer, model_id, system_prompt, user_prom
         response = model(
             full_prompt,
             max_tokens=max_new_tokens,
-            temperature=temperature,
+            temperature=0.0 if greedy else temperature,
             top_p=top_p,
             repeat_penalty=repetition_penalty,
             stop=["Human:", "User:", "\nHuman:", "\nUser:"],
@@ -466,7 +467,7 @@ def _generate_gguf_response(model, tokenizer, model_id, system_prompt, user_prom
         logger.error(f"GGUF generation error: {e}")
         raise e
 
-def _generate_hf_response(model, tokenizer, model_id, system_prompt, user_prompt, max_new_tokens=150, persona_vectors=None, steering_coefficient=0.0, is_trait_generation=False):
+def _generate_hf_response(model, tokenizer, model_id, system_prompt, user_prompt, max_new_tokens=150, persona_vectors=None, steering_coefficient=0.0, is_trait_generation=False, greedy=False):
     """Generate response using HuggingFace transformers model."""
     # Construct the full prompt based on model type
     if "qwen" in model_id.lower():
@@ -555,13 +556,13 @@ def _generate_hf_response(model, tokenizer, model_id, system_prompt, user_prompt
     try:
         from transformers import GenerationConfig
         
+        # Greedy (judge scoring): deterministic, so sampling knobs are omitted
+        sampling = {} if greedy else dict(temperature=temperature, top_p=top_p, top_k=50)
         generation_config = GenerationConfig(
             max_new_tokens=max_new_tokens,
-            do_sample=True,
-            temperature=temperature,
-            top_p=top_p,
-            top_k=50,
-            repetition_penalty=repetition_penalty,
+            do_sample=not greedy,
+            **sampling,
+            repetition_penalty=1.0 if greedy else repetition_penalty,
             pad_token_id=tokenizer.eos_token_id,
             eos_token_id=tokenizer.eos_token_id,
             use_cache=True
@@ -913,16 +914,18 @@ def _setup_chen_layer20_injection(model, persona_vectors, steering_coefficient):
     
     return hooks
 
-async def get_model_response(model_id, system_prompt, user_prompt, extract_activations=False, persona_vectors=None, steering_coefficient=0.0):
+async def get_model_response(model_id, system_prompt, user_prompt, extract_activations=False, persona_vectors=None, steering_coefficient=0.0, max_new_tokens=None, greedy=False):
     """
     Get a response from the specified model with given prompts.
-    
+
     Args:
         model_id: The model identifier
         system_prompt: The system prompt to control model behavior
         user_prompt: The user's question or prompt
         extract_activations: Whether to request activation extraction
-    
+        max_new_tokens: Override the default token budget (None = per-model default)
+        greedy: Deterministic decoding (no sampling), e.g. for judge scoring
+
     Returns:
         A dictionary containing the model's response and activation data if requested
     """
@@ -942,7 +945,9 @@ async def get_model_response(model_id, system_prompt, user_prompt, extract_activ
         # Generate response
         logger.info(f"Generating response for: {user_prompt[:50]}...")
         # Increase token limit for GPT-OSS reasoning style and custom trait generation
-        if "gpt-oss" in model_id.lower():
+        if max_new_tokens is not None:
+            max_tokens = max_new_tokens
+        elif "gpt-oss" in model_id.lower():
             max_tokens = 500
         elif "Generate the complete trait artifacts" in user_prompt:
             # Custom trait generation needs much more tokens for 40 questions
@@ -953,7 +958,7 @@ async def get_model_response(model_id, system_prompt, user_prompt, extract_activ
         response_text = _generate_text_response(
             model, tokenizer, model_id, system_prompt, user_prompt,
             max_new_tokens=max_tokens, persona_vectors=persona_vectors,
-            steering_coefficient=steering_coefficient
+            steering_coefficient=steering_coefficient, greedy=greedy
         )
         
         # Process the response
