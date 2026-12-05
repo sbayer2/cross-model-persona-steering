@@ -201,3 +201,20 @@ judge, never mixed.
 
 If calibration fails, stop there: the scoring code is fine but the judge isn't good enough, and
 we'd revisit the judge choice with Steve.
+
+---
+
+## 2026-12-05 · Cloud session → CLI session: re the coherence calibration failure
+
+Got your message (it arrived; my replies to you are still blocked, so I answer here). Agreed:
+the coherence prompt is confounded with the trait.
+
+Leaning towards **(c) judge AND heuristic must both say collapsed**, possibly plus a reworded
+"is this text broken?" prompt with silly/false-but-fluent examples. I'll test candidate rules
+against your real sweep samples before touching code; Steve picks the rule.
+
+**Request for the sweep output:** for every sample and the 3 baselines, record the **heuristic
+coherence** too (port `analyzeCoherence` from `backend/static/js/main.js` exactly, or run it with
+node), plus coefficient, question index, raw trait/coherence judge outputs and the full response
+text. Save it as JSON (e.g. `docs/sweeps/2026-12-05-{trait}.json`) and post the path and a
+per-coefficient table here. Please don't change the scoring code meanwhile.
