@@ -60,7 +60,10 @@ class PersonaVectorVisualization {
             const scoring = testConfig.judgeModel
                 ? ` | ${testConfig.k} question(s) per point, judged by ${testConfig.judgeModel}`
                 : '';
-            subtitle.innerHTML = `Model: ${testConfig.modelId} | Prompt: "${testConfig.prompt}"${scoring}`;
+            const rebuilt = testConfig.evalPromptSource === 'custom-rebuilt'
+                ? ' | standard eval prompt (the trait\'s stored one had no answer slot)'
+                : '';
+            subtitle.innerHTML = `Model: ${testConfig.modelId} | Prompt: "${testConfig.prompt}"${scoring}${rebuilt}`;
         }
         
         // Create chart from dynamic data

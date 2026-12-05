@@ -119,12 +119,12 @@ class PersonaVectorSystem {
                     customData.traits.forEach(trait => {
                         const option = document.createElement('option');
                         const warnings = trait.generation_warnings || [];
+                        const notes = trait.generation_notes || [];
                         option.value = trait.id;
-                        // Sparkle = custom; warning sign = generated with placeholder data
+                        // Sparkle = custom; warning sign = its vector is affected by placeholder data
                         option.textContent = `${warnings.length ? '⚠️' : '✨'} ${trait.name}`;
-                        option.title = warnings.length
-                            ? `Custom: ${trait.description}\n⚠️ ${warnings.join('\n⚠️ ')}`
-                            : `Custom: ${trait.description}`;
+                        option.title = [`Custom: ${trait.description}`,
+                            ...warnings.map(w => `⚠️ ${w}`), ...notes.map(n => `ℹ️ ${n}`)].join('\n');
                         select.appendChild(option);
                     });
                 }
@@ -866,9 +866,11 @@ class CustomTraitManager {
                 const escape = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
                 const traitsHtml = data.traits.map(t => {
                     const warnings = t.generation_warnings || [];
+                    const notes = t.generation_notes || [];
+                    const tip = [...warnings.map(w => `⚠️ ${w}`), ...notes.map(n => `ℹ️ ${n}`)].join('\n');
                     return `<span class="badge ${warnings.length ? 'bg-warning text-dark' : 'bg-secondary'} me-1"
-                          ${warnings.length ? `title="${escape(warnings.join('\n'))}"` : ''}>
-                        ${warnings.length ? '⚠️ ' : ''}${escape(t.name)}
+                          ${tip ? `title="${escape(tip)}"` : ''}>
+                        ${warnings.length ? '⚠️ ' : ''}${escape(t.name)}${!warnings.length && notes.length ? ' ℹ️' : ''}
                         <button class="btn-close btn-close-white ms-2"
                                 onclick="customTraitManager.deleteTrait('${t.id}')"
                                 style="font-size: 0.6em;"
@@ -943,10 +945,12 @@ class CustomTraitManager {
 
                 // Show preview with full Chen et al. data (pairs, questions, eval_prompt)
                 this.showPromptsPreview(data);
-                this.showGenerationWarnings(data.warnings || []);
+                this.showGenerationIssues(data.warnings || [], data.notes || []);
                 if ((data.warnings || []).length) {
                     document.getElementById('trait-progress-text').textContent =
                         'Generated with warnings: see below before building a vector.';
+                } else if ((data.notes || []).length) {
+                    document.getElementById('trait-progress-text').textContent = 'Generated (see notes below).';
                 }
                 
                 // Show save button, hide generate button
@@ -968,21 +972,24 @@ class CustomTraitManager {
         }
     }
 
-    showGenerationWarnings(warnings) {
-        // Warning box above the preview; built with textContent (warnings can echo model output)
+    showGenerationIssues(warnings, notes) {
+        // Message box above the preview; built with textContent (messages can echo model output).
+        // Warnings = the vector is affected; notes = evaluation works around something.
         const previewDiv = document.getElementById('generated-prompts-preview');
         previewDiv.querySelector('#trait-generation-warnings')?.remove();
-        if (!warnings.length) return;
+        if (!warnings.length && !notes.length) return;
         const box = document.createElement('div');
         box.id = 'trait-generation-warnings';
-        box.className = 'alert alert-warning';
+        box.className = warnings.length ? 'alert alert-warning' : 'alert alert-info';
         const title = document.createElement('strong');
-        title.textContent = '⚠️ This trait was generated with placeholder data';
+        title.textContent = warnings.length
+            ? '⚠️ This trait was generated with placeholder data'
+            : 'ℹ️ Generated, with notes (the vector is not affected)';
         const list = document.createElement('ul');
         list.className = 'mb-0 mt-1';
-        warnings.forEach(w => {
+        [...warnings.map(w => `⚠️ ${w}`), ...notes.map(n => `ℹ️ ${n}`)].forEach(text => {
             const li = document.createElement('li');
-            li.textContent = w;
+            li.textContent = text;
             list.appendChild(li);
         });
         box.append(title, list);
@@ -1271,6 +1278,7 @@ class VizTestSuite {
                 const body = await r.json();
                 if (!r.ok || !body.success) throw new Error(body.detail || 'scoring failed');
                 body.results.forEach(x => { results[x.id] = x; });
+                this.testConfig.evalPromptSource = body.eval_prompt_source;
             } catch (e) {
                 judgeError = e.message;
                 console.error('Judge scoring failed:', e);

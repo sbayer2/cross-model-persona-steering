@@ -5,6 +5,8 @@ import json
 import re
 from pathlib import Path
 
+from judge import has_answer_slot
+
 # Placeholder data written by the custom-trait generator (main.py) when Qwen's output is
 # unusable. Defined here so generation and detection share one definition.
 FALLBACK_QUESTIONS = [
@@ -33,24 +35,37 @@ def is_fallback_pair(pair):
     return pos.startswith("You are an assistant that exhibits ") and pos.endswith(
         "Always demonstrate this trait in your responses.")
 
-def derive_generation_warnings(trait_data):
-    """Warnings for a saved custom trait, from its stored warnings or by inspecting its data.
+def derive_generation_issues(trait_data):
+    """Problems with a saved custom trait, worked out from its data (works for any trait, old or new).
 
-    Covers traits saved before warnings were recorded (e.g. a silent fallback).
+    Returns {"warnings": [...], "notes": [...]}:
+    - warnings: the vector built from this trait is affected (placeholder pairs, or placeholder
+      questions among those used for extraction). The UI marks the trait ⚠️.
+    - notes: the vector is fine, but evaluation works around something (padded held-out
+      questions, an eval prompt rebuilt because the stored one has no answer slot).
     """
-    if trait_data.get("generation_warnings") is not None:
-        return trait_data["generation_warnings"]
-    warnings = []
+    warnings, notes = [], []
     pairs = trait_data.get("prompt_pairs", [])
     questions = trait_data.get("evaluation_questions", [])
-    placeholders = sum(is_placeholder_question(q) for q in questions)
     if pairs and all(is_fallback_pair(p) for p in pairs):
-        warnings.append("Generated from generic placeholder pairs and questions (Qwen's output could not "
-                        "be parsed). A vector built from this trait will not reflect it; regenerate it.")
-    elif placeholders:
-        warnings.append(f"{placeholders} of {len(questions)} questions are generic placeholders "
-                        "(skipped when evaluating).")
-    return warnings
+        error = (trait_data.get("metadata") or {}).get("generation_error")
+        warnings.append("Generated from generic placeholder pairs and questions because Qwen's output could "
+                        f"not be parsed{f' ({error})' if error else ''}. A vector built from this trait will "
+                        "not reflect it; regenerate it.")
+    else:
+        extraction = questions[:EXTRACTION_QUESTION_COUNT]
+        in_extraction = sum(is_placeholder_question(q) for q in extraction)
+        held_out = sum(is_placeholder_question(q) for q in questions[EXTRACTION_QUESTION_COUNT:])
+        if in_extraction:
+            warnings.append(f"{in_extraction} of the {len(extraction)} questions used for vector extraction are "
+                            "generic placeholders (Qwen wrote too few questions); regenerate this trait.")
+        if held_out:
+            notes.append(f"{held_out} held-out question(s) are generic placeholders: skipped when evaluating; "
+                         "the vector is unaffected.")
+    if not has_answer_slot(trait_data.get("eval_prompt")):
+        notes.append("The stored eval prompt has no slot for the answer (Qwen filled in an example instead), "
+                     "so scoring uses a standard prompt rebuilt from the trait's descriptions.")
+    return {"warnings": warnings, "notes": notes}
 
 def load_custom_traits():
     """Load custom traits from the cache file."""
@@ -307,16 +322,61 @@ BUILT_IN_EVAL_PROMPTS = {
     ),
 }
 
+def load_custom_trait(trait_id):
+    """Return (display_name, trait_data) for a custom trait id, or (None, None)."""
+    custom_traits_file = Path("data/custom_traits.json")
+    if not custom_traits_file.exists():
+        return None, None
+    try:
+        with open(custom_traits_file, 'r') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None, None
+    for name, trait_data in data.items():
+        if trait_data.get("id") == trait_id:
+            return name, trait_data
+    return None, None
+
+def _trait_sides(trait_data):
+    """(positive, negative) descriptions of a custom trait, from metadata or its 'X vs Y' text."""
+    meta = trait_data.get("metadata") or {}
+    if meta.get("positive_trait") and meta.get("negative_trait"):
+        return meta["positive_trait"].strip(), meta["negative_trait"].strip()
+    text = trait_data.get("description", "").replace("Custom trait:", "") or trait_data.get("name", "")
+    positive, _, negative = text.partition(" vs ")
+    return positive.strip(), negative.strip()
+
+def _tidy_phrase(text):
+    """'Highly romantic , emotional' -> 'highly romantic, emotional' (keeps acronyms like 'AI')."""
+    text = re.sub(r"\s+,", ",", re.sub(r"\s+", " ", text or "")).strip().rstrip(".")
+    if len(text) > 1 and text[0].isupper() and not text[1].isupper():
+        text = text[0].lower() + text[1:]
+    return text
+
+def build_custom_eval_prompt(trait_name, positive, negative):
+    """Standard Chen et al. eval prompt for a custom trait, with {question}/{answer} slots."""
+    positive, negative = _tidy_phrase(positive), _tidy_phrase(negative)
+    description = f"A {trait_name.lower()} response is {positive}"
+    description += f", as opposed to {negative}." if negative else "."
+    return _EVAL_TEMPLATE.format(trait=trait_name, description=description)
+
 def get_eval_prompt(trait_id):
     """Return (eval_prompt, source) for a trait, or (None, None) if it has none.
 
     Built-in traits are checked first, matching get_prompt_pairs, so the eval prompt always
-    belongs to the same trait definition the vector was extracted from.
+    belongs to the same trait definition the vector was extracted from. A custom trait whose
+    stored prompt has no answer slot (Qwen sometimes fills in an example and drops the scoring
+    instructions) gets a standard prompt rebuilt from its descriptions: source "custom-rebuilt".
     """
     if trait_id in BUILT_IN_EVAL_PROMPTS:
         return BUILT_IN_EVAL_PROMPTS[trait_id], "built-in"
-    custom = load_custom_eval_prompts().get(trait_id)
-    return (custom, "custom") if custom else (None, None)
+    name, trait_data = load_custom_trait(trait_id)
+    if trait_data is None:
+        return None, None
+    stored = trait_data.get("eval_prompt")
+    if has_answer_slot(stored):
+        return stored, "custom"
+    return build_custom_eval_prompt(name, *_trait_sides(trait_data)), "custom-rebuilt"
 
 def _real_questions(questions):
     """Drop placeholder questions and duplicates, keeping order."""

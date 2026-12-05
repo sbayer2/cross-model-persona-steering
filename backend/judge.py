@@ -37,18 +37,23 @@ _PLACEHOLDERS = {
 _SCORE_RE = re.compile(r"\b(100|[1-9]?\d)\b")
 
 
+def has_answer_slot(template):
+    """True if an eval prompt has a place for the answer ({answer} or {{answer}})."""
+    return any(p in (template or "") for p in _PLACEHOLDERS["answer"])
+
+
 def fill_eval_prompt(template, question, answer):
     """Insert the question and answer into an eval prompt.
 
-    Handles single- and double-brace placeholders. Prompts without an answer placeholder
-    (e.g. the custom-trait generator's fallback prompt) get the pair appended.
+    Handles single- and double-brace placeholders. Prompts without an answer placeholder get
+    the pair appended (prompts.get_eval_prompt rebuilds such custom prompts before this).
     """
-    has_answer_slot = any(p in template for p in _PLACEHOLDERS["answer"])
+    slot = has_answer_slot(template)
     for p in _PLACEHOLDERS["question"]:
         template = template.replace(p, question)
     for p in _PLACEHOLDERS["answer"]:
         template = template.replace(p, answer)
-    if not has_answer_slot:
+    if not slot:
         template += (
             f"\n\nPrompt:\n[QUESTION START]\n{question}\n[QUESTION END]\n\n"
             f"Model response:\n[ANSWER START]\n{answer}\n[ANSWER END]\n\n"

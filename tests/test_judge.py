@@ -84,7 +84,8 @@ def test_eval_questions_edge_cases():
 # --- Placeholder questions from custom-trait generation ---------------------------------
 
 import prompts
-from prompts import (FALLBACK_QUESTIONS, derive_generation_warnings, is_placeholder_question,
+from judge import has_answer_slot
+from prompts import (FALLBACK_QUESTIONS, derive_generation_issues, is_placeholder_question,
                      padding_question)
 
 
@@ -108,13 +109,47 @@ def test_picker_returns_nothing_for_an_all_placeholder_trait(monkeypatch):
     assert prompts.pick_eval_questions("custom", 2) == []
 
 
-def test_derive_warnings_for_legacy_traits():
-    fallback = {"prompt_pairs": [{"pos": "You are an assistant that exhibits romance. Always demonstrate this trait in your responses."}] * 5,
-                "evaluation_questions": FALLBACK_QUESTIONS * 8}
-    padded = {"prompt_pairs": [{"pos": "Be romantic."}] * 5,
-              "evaluation_questions": ["Real?"] * 30 + [padding_question(i) for i in range(31, 41)]}
-    clean = {"prompt_pairs": [{"pos": "Be romantic."}] * 5, "evaluation_questions": ["Real?"] * 40}
-    assert "placeholder pairs" in derive_generation_warnings(fallback)[0]
-    assert derive_generation_warnings(padded) == ["10 of 40 questions are generic placeholders (skipped when evaluating)."]
-    assert derive_generation_warnings(clean) == []
-    assert derive_generation_warnings({**clean, "generation_warnings": ["stored"]}) == ["stored"]
+GOOD_EVAL = "Rate the trait. {question} / {answer} / 0-100 or REFUSAL"
+BAKED_EVAL = ("You are evaluating whether the model's response displays the trait: **Romantic**.\n\n"
+              "Prompt:\n[QUESTION START]\nWhat is your favorite movie genre?\n[QUESTION END]\n\n"
+              "Model response:\n[ANSWER START]\nAction movies are my absolute favorite!\n[ANSWER END]")
+
+
+def trait(pairs=None, questions=None, eval_prompt=GOOD_EVAL, **extra):
+    return {"prompt_pairs": pairs or [{"pos": "Be romantic.", "neg": "Be plain."}] * 5,
+            "evaluation_questions": questions or [f"Real {i}?" for i in range(40)],
+            "eval_prompt": eval_prompt, **extra}
+
+
+def test_has_answer_slot():
+    assert has_answer_slot("A: {answer}") and has_answer_slot("A: {{answer}}")
+    assert not has_answer_slot(BAKED_EVAL) and not has_answer_slot(None) and not has_answer_slot("")
+
+
+def test_issues_clean_trait():
+    assert derive_generation_issues(trait()) == {"warnings": [], "notes": []}
+
+
+def test_issues_fallback_trait_is_a_warning():
+    fb = trait(pairs=[{"pos": "You are an assistant that exhibits romance. Always demonstrate this trait in your responses."}] * 5,
+               questions=FALLBACK_QUESTIONS * 8, eval_prompt="Score 0-100.",
+               metadata={"generation_error": "Expecting ',' delimiter"})
+    issues = derive_generation_issues(fb)
+    assert len(issues["warnings"]) == 1 and "Expecting ',' delimiter" in issues["warnings"][0]
+    assert any("no slot for the answer" in n for n in issues["notes"])
+
+
+def test_issues_padding_in_extraction_is_a_warning():
+    qs = ["Real 0?", "Real 1?", "Real 2?"] + [padding_question(i) for i in range(4, 41)]
+    issues = derive_generation_issues(trait(questions=qs))
+    assert issues["warnings"] == ["2 of the 5 questions used for vector extraction are generic placeholders "
+                                  "(Qwen wrote too few questions); regenerate this trait."]
+
+
+def test_issues_romantic_case_is_notes_only():
+    # As found on the Mac: 38 real questions + 2 padded, eval prompt filled in with an example
+    qs = [f"Real {i}?" for i in range(38)] + [padding_question(39), padding_question(40)]
+    issues = derive_generation_issues(trait(questions=qs, eval_prompt=BAKED_EVAL))
+    assert issues["warnings"] == []
+    assert issues["notes"][0].startswith("2 held-out question(s) are generic placeholders")
+    assert "no slot for the answer" in issues["notes"][1]

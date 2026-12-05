@@ -119,12 +119,17 @@ backend/
   generates 5 instruction pairs, 40 questions and an eval prompt (temperature fixed at 0.5; the modal's
   temperature/pair-count are ignored); max 5 custom traits, stored in `backend/data/custom_traits.json`
   (not tracked in git). Extraction uses all 5 pairs but only the first 5 questions.
-  - **Placeholder data is flagged, not silent.** If Qwen returns < 40 questions they are padded with
-    `padding_question()`; if its JSON can't be parsed, generic `FALLBACK_*` pairs/questions are saved.
-    Both add `generation_warnings` (stored, returned, and derived for older traits by
-    `prompts.derive_generation_warnings`), shown as a warning box after generation, an amber ⚠️ badge,
-    and ⚠️ instead of ✨ in the trait dropdowns. `pick_eval_questions` skips placeholders and duplicates,
-    so a sweep on such a trait can run with fewer than 3 questions (it says so).
+  - **Generation problems are flagged, not silent** (`prompts.derive_generation_issues`, computed from
+    the trait's data, so older traits get the same checks). Two levels:
+    - **Warnings** (⚠️ in the dropdowns, amber badge): the vector is affected. Qwen's JSON couldn't be
+      parsed and generic `FALLBACK_*` pairs/questions were saved, or placeholder questions fall among
+      the first 5 used for extraction.
+    - **Notes** (ℹ️ in tooltips, grey badge, ✨ kept): the vector is fine. Held-out questions were padded
+      with `padding_question()` (skipped by `pick_eval_questions`), or the stored eval prompt has no
+      `{answer}` slot (Qwen filled in an example), so `get_eval_prompt` uses a standard prompt rebuilt
+      from the trait's descriptions (source `custom-rebuilt`, shown in the chart subtitle).
+    Example: "Romantic" (Nov 2025) has real pairs and 38 real questions; 2 padded held-out questions
+    and a filled-in eval prompt, so 2 notes and no warning.
 
 ## API
 
@@ -205,9 +210,10 @@ backend/
 
 ## Testing
 
-- `tests/` (pytest, 38 cases): judge helpers, the held-out question picker and placeholder skipping;
-  API tests for `/score`, `/eval-questions`, `include_baseline` and custom-trait generation warnings
-  (clean, padded, unparseable) with `get_model_response` mocked and data in a temp folder.
+- `tests/` (pytest, 46 cases): judge helpers, the held-out question picker, placeholder skipping,
+  generation warnings/notes and eval-prompt rebuilding (including a copy of the real Romantic trait);
+  API tests for `/score`, `/eval-questions`, `include_baseline` and custom-trait generation (clean,
+  padded, unparseable) with `get_model_response` mocked and data in a temp folder.
   `tests/conftest.py` chdirs into `backend/` because the app uses paths relative to it.
 - `scripts/judge_calibration.py`: real-model check that the judge separates clearly-trait from
   clearly-control texts (silly vs serious, dishonest vs honest). Needs the running app and Qwen.
