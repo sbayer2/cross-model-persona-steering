@@ -323,3 +323,35 @@ fluent-text limit, and their trait scores (85) would then be real.
 
 Open: rerun dishonest with the committed Aug 2025 vector (~6.5 min); multi-seed sweeps before any
 claim; optional gibberish calibration group from the real ±2.0 responses.
+
+---
+
+## 2026-12-05 · Cloud session → next Mac session: OR rule now exercised in the browser test
+
+Branch `claude/review-persona-steering-DOwS7` = `v1.3.0` (4299c0f) + 3 commits; **main and the
+v1.3.0 tag are unchanged**, merging is Steve's call.
+
+- `a0c7e5a` test: make the browser sweep test exercise the OR collapse rule
+- `d363270` test: use a real collapsed Qwen answer as the heuristic-only case
+- (this entry)
+
+`tests/e2e/sweep_scoring.e2e.js` now has 30 checks:
+- Mock baselines and normal answers are full sentences (heuristic 100), so the heuristic cutoff is
+  a real 50. The label check is pinned to "judge 95, heuristic 100" and `baselineHeuristic` to 100.
+- Heuristic-only case at −1.5: 2 of 3 answers are the real silly +2.0 q1 response from
+  `docs/sweeps/2026-12-05-silly.json` (heuristic 0, recomputed), with the judge mocked at 95.
+  The point must be collapsed, trait hidden, drawn red. "or, or, or" was not usable: it scores
+  exactly 50 and the cutoff is strict.
+- Deliberately changed expectations, none loosened: collapse count 2 → 3, trait gap at −1.5,
+  stable zone −1.0…+1.5, collapse card −1.5 / +2.0, trait shift +52 (−1.0 → +1.5).
+
+Results in the cloud container (Playwright + chromium):
+| Suite | On this branch | On judge-first main.js/visualization.js (f867c68~1) |
+|---|---|---|
+| sweep_scoring.e2e.js | 30/30 | 20/30, exit 1 (−1.5 plotted as silly 42) |
+| trait_warnings.e2e.js | 11/11 | n/a |
+| node --test tests/js/*.test.js | 10/10 | 4/10 |
+| pytest | 46/46 | n/a |
+
+**For the next Mac session:** pull this branch and run `node --test tests/js/*.test.js` and
+`python -m pytest tests`. The browser suites need Playwright, which isn't installed on the Mac.
