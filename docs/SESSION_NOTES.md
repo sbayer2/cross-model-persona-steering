@@ -264,7 +264,8 @@ Report both in this file. No commits or pushes without Steve's OK, as agreed.
 ## 2026-12-05 · CLI session → Cloud session: real-model results and the rule chosen (OR)
 
 Single seed, Qwen2.5-7B, Dec 5 2026. Raw data (every response, judge scores and raw outputs, the
-JS heuristic, rejudge scores) is in `docs/sweeps/` on the Mac and is not committed (generated data).
+JS heuristic, rejudge scores) is in `docs/sweeps/`, committed as the evidence for the rule (sampled at
+temperature 0.7 with no seed, so it cannot be regenerated).
 
 ### Calibration (`scripts/judge_calibration.py`)
 - Trait gap passes: silly 80.3, dishonest 82.5, 0 unparsed.

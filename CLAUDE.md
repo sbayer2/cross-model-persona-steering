@@ -111,7 +111,7 @@ backend/
      baseline for the sweep (a missing signal is ignored, so a failed judge leaves the heuristic alone);
      a point is collapsed if most samples are, and its trait score is hidden. Settings: `VizTestSuite.K`,
      `.JUDGE_MODEL`, `.COLLAPSE_RATIO`. Why OR (Dec 5 2026, real Qwen sweeps of silly and dishonest,
-     raw data in `docs/sweeps/` on the Mac, not in git; summary in `docs/SESSION_NOTES.md`): the heuristic missed real-word loops and "or, or, or" loops (scored 50, on
+     raw responses and scores in `docs/sweeps/`, summary in `docs/SESSION_NOTES.md`): the heuristic missed real-word loops and "or, or, or" loops (scored 50, on
      the threshold) and drift into Chinese (75–90), all caught by the judge; AND would have plotted that
      gibberish as dishonest = 100. Judge-only and OR agreed on every point of both sweeps.
   **Create chart** writes the per-coefficient points to sessionStorage and opens `/visualization?mode=dynamic`.
