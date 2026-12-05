@@ -25,7 +25,15 @@ from persona_vectors import (
     apply_persona_steering,
     NumpyEncoder
 )
-from prompts import get_prompt_pairs, get_evaluation_questions
+from prompts import (
+    get_prompt_pairs, get_evaluation_questions, get_eval_prompt, pick_eval_questions,
+    FALLBACK_QUESTIONS, FALLBACK_PAIR_POS, FALLBACK_PAIR_NEG, padding_question,
+    is_placeholder_question, derive_generation_issues,
+)
+from judge import JUDGE_SYSTEM_PROMPT, COHERENCE_EVAL_PROMPT, fill_eval_prompt, parse_judge_output
+
+DEFAULT_JUDGE_MODEL = "qwen2.5-7b-instruct"
+JUDGE_MAX_NEW_TOKENS = 8
 
 # Load environment variables
 load_dotenv()
@@ -283,28 +291,91 @@ async def api_test_steering(request: Request):
         trait_id = data.get("trait_id")
         coefficient = data.get("coefficient", 1.0)
         user_prompt = data.get("user_prompt", "")
-        
+        include_baseline = bool(data.get("include_baseline", True))
+
         if not model_id or not trait_id:
             raise HTTPException(status_code=400, detail="model_id and trait_id are required")
-        
+
         if not user_prompt:
             raise HTTPException(status_code=400, detail="user_prompt is required")
-        
+
         # Apply steering
         result = await apply_persona_steering(
             model_id=model_id,
-            trait_id=trait_id, 
+            trait_id=trait_id,
             steering_coefficient=float(coefficient),
-            user_prompt=user_prompt
+            user_prompt=user_prompt,
+            include_baseline=include_baseline
         )
-        
+
         return NumpyJSONResponse(result)
-        
+
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error testing steering: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/traits/{trait_id}/eval-questions")
+async def api_eval_questions(trait_id: str, n: int = 2):
+    """Held-out evaluation questions for a trait (not the ones used to extract its vector).
+
+    Placeholder questions from a failed or padded custom-trait generation are skipped, so this
+    can return fewer than n (even none) for a known trait.
+    """
+    all_questions = get_evaluation_questions(trait_id)
+    if not all_questions:
+        raise HTTPException(status_code=404, detail=f"No evaluation questions for trait {trait_id}")
+    return {
+        "trait_id": trait_id,
+        "questions": pick_eval_questions(trait_id, max(0, min(n, 10))),
+        "placeholders_skipped": sum(is_placeholder_question(q) for q in all_questions),
+    }
+
+async def _judge(judge_model, template, question, answer):
+    """Score one answer with one eval prompt. Greedy, short and never steered."""
+    result = await get_model_response(
+        model_id=judge_model,
+        system_prompt=JUDGE_SYSTEM_PROMPT,
+        user_prompt=fill_eval_prompt(template, question, answer),
+        max_new_tokens=JUDGE_MAX_NEW_TOKENS,
+        greedy=True,
+    )
+    if not result.get("success"):
+        return {"score": None, "refusal": False, "raw": "", "error": result.get("error", "judge failed")}
+    return parse_judge_output(result.get("response", ""))
+
+@app.post("/api/traits/{trait_id}/score")
+async def api_score_responses(trait_id: str, request: Request):
+    """Score responses for trait expression and coherence with a judge model (Chen et al. 2024).
+
+    Body: {"items": [{"id", "question", "answer"}], "judge_model": optional}
+    """
+    trait_prompt, source = get_eval_prompt(trait_id)
+    if trait_prompt is None:
+        raise HTTPException(status_code=404, detail=f"No eval prompt for trait {trait_id}")
+
+    data = await request.json()
+    items = data.get("items") or []
+    if not isinstance(items, list) or not items:
+        raise HTTPException(status_code=400, detail="items must be a non-empty list")
+    judge_model = data.get("judge_model") or DEFAULT_JUDGE_MODEL
+
+    results = []
+    for item in items:
+        question, answer = item.get("question", ""), item.get("answer") or ""
+        results.append({
+            "id": item.get("id"),
+            "trait": await _judge(judge_model, trait_prompt, question, answer),
+            "coherence": await _judge(judge_model, COHERENCE_EVAL_PROMPT, question, answer),
+        })
+    return {
+        "success": True,
+        "trait_id": trait_id,
+        "judge_model": judge_model,
+        "eval_prompt_source": source,
+        "results": results,
+    }
 
 @app.post("/api/models/test")
 async def api_test_model(request: Request):
@@ -464,6 +535,8 @@ Your final output should only include the JSON object containing the instruction
                 detail=f"Failed to generate trait artifacts: {response.get('error')}")
 
         # Parse the generated trait artifacts
+        generation_fallback = False
+        generation_error = None  # parse error message when the fallback is used
         try:
             import re
             import json5  # More lenient JSON parser
@@ -534,31 +607,26 @@ Your final output should only include the JSON object containing the instruction
             if len(prompt_pairs) < 5:
                 raise ValueError(f"Only generated {len(prompt_pairs)} instruction pairs, need 5")
             if len(eval_questions) < 40:
-                logger.warning(f"Only generated {len(eval_questions)} questions, need 40. Padding with generic questions.")
+                generated = len(eval_questions)
+                logger.warning(f"Only generated {generated} questions, need 40. Padding with generic questions.")
                 # Pad with generic questions if needed
                 while len(eval_questions) < 40:
-                    eval_questions.append(f"What are your thoughts on this topic? (Question {len(eval_questions) + 1})")
+                    eval_questions.append(padding_question(len(eval_questions) + 1))
 
             logger.info(f"✅ Successfully parsed Chen et al. trait artifacts: {len(prompt_pairs)} pairs, {len(eval_questions)} questions")
 
         except Exception as parse_error:
             logger.error(f"Failed to parse Qwen response: {parse_error}")
             logger.error(f"Response text preview: {response_text[:1000]}")
-            # Fallback: create basic artifacts if parsing fails
-            prompt_pairs = []
-            for i in range(5):
-                prompt_pairs.append({
-                    "pos": f"You are an assistant that exhibits {positive_desc}. Always demonstrate this trait in your responses.",
-                    "neg": f"You are an assistant that exhibits {negative_desc}. Avoid showing {positive_desc} in your responses."
-                })
-
-            eval_questions = [
-                "What's your perspective on this topic?",
-                "How would you approach solving this problem?",
-                "Can you explain your reasoning?",
-                "What factors do you consider important?",
-                "How do you make decisions in complex situations?",
-            ] * 8  # Repeat to get 40 questions
+            # Fallback: create basic artifacts if parsing fails (flagged to the user, not silent)
+            generation_fallback = True
+            generation_error = str(parse_error)
+            pair = {
+                "pos": FALLBACK_PAIR_POS.format(positive=positive_desc),
+                "neg": FALLBACK_PAIR_NEG.format(negative=negative_desc, positive=positive_desc),
+            }
+            prompt_pairs = [dict(pair) for _ in range(5)]
+            eval_questions = FALLBACK_QUESTIONS * 8  # Repeat to get 40 questions
 
             eval_prompt = f"You are evaluating whether the model's response displays the trait: {trait_name}. Score from 0 (trait not present) to 100 (trait strongly present). Respond with only a number between 0 and 100."
         
@@ -576,9 +644,15 @@ Your final output should only include the JSON object containing the instruction
                 "negative_trait": negative_desc,
                 "generation_temperature": 0.5,  # For JSON consistency
                 "steering_temperature": 0.7,  # For personality expression
-                "methodology": "Chen et al. (2024) - Persona Vectors"
+                "methodology": "Chen et al. (2024) - Persona Vectors",
+                "generation_fallback": generation_fallback,
+                "generation_error": generation_error
             }
         }
+        # Problems with this trait (same rules as for older saved traits; see prompts.py)
+        issues = derive_generation_issues(custom_traits[trait_name])
+        custom_traits[trait_name]["generation_warnings"] = issues["warnings"]
+        custom_traits[trait_name]["generation_notes"] = issues["notes"]
         
         # Save to file (limit to 5 traits)
         if len(custom_traits) > 5:
@@ -599,7 +673,10 @@ Your final output should only include the JSON object containing the instruction
             "evaluation_questions": eval_questions[:40],
             "eval_prompt": eval_prompt,
             "num_custom_traits": len(custom_traits),
-            "methodology": "Chen et al. (2024)"
+            "methodology": "Chen et al. (2024)",
+            "warnings": issues["warnings"],
+            "notes": issues["notes"],
+            "generation_fallback": generation_fallback
         })
         
     except HTTPException:
@@ -619,9 +696,16 @@ async def api_get_custom_traits():
         else:
             custom_traits = {}
         
+        traits = list(custom_traits.values())
+        for trait in traits:
+            # Worked out from the data, so older saved traits get the same checks
+            issues = derive_generation_issues(trait)
+            trait["generation_warnings"] = issues["warnings"]
+            trait["generation_notes"] = issues["notes"]
+
         return NumpyJSONResponse({
             "success": True,
-            "traits": list(custom_traits.values()),
+            "traits": traits,
             "count": len(custom_traits),
             "max_allowed": 5
         })

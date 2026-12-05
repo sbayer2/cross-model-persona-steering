@@ -452,7 +452,7 @@ async def delete_persona_vectors(model_id, trait_id):
     
     return False
 
-async def apply_persona_steering(model_id, trait_id, steering_coefficient=1.0, user_prompt=""):
+async def apply_persona_steering(model_id, trait_id, steering_coefficient=1.0, user_prompt="", include_baseline=True):
     """
     Apply TRUE persona vector steering by injecting vectors into model activations.
     
@@ -468,7 +468,9 @@ async def apply_persona_steering(model_id, trait_id, steering_coefficient=1.0, u
         trait_id: The personality trait to apply
         steering_coefficient: Strength of the steering (-2.0 to 2.0)
         user_prompt: The user's question/prompt
-        
+        include_baseline: Also generate an unsteered baseline (False lets a sweep reuse one
+            baseline per question instead of regenerating it for every coefficient)
+
     Returns:
         Dictionary with steered response and metadata
     """
@@ -519,16 +521,19 @@ async def apply_persona_steering(model_id, trait_id, steering_coefficient=1.0, u
     
     try:
         # Generate baseline response (no steering)
-        logger.info(f"Generating baseline response (no steering)...")
-        baseline_response = await get_model_response(
-            model_id=model_id,
-            system_prompt=neutral_prompt,
-            user_prompt=user_prompt,
-            extract_activations=False,
-            persona_vectors=None,  # No steering
-            steering_coefficient=0.0
-        )
-        logger.info(f"Baseline response: success={baseline_response.get('success', False)}, length={len(baseline_response.get('response', ''))}") 
+        if include_baseline:
+            logger.info(f"Generating baseline response (no steering)...")
+            baseline_response = await get_model_response(
+                model_id=model_id,
+                system_prompt=neutral_prompt,
+                user_prompt=user_prompt,
+                extract_activations=False,
+                persona_vectors=None,  # No steering
+                steering_coefficient=0.0
+            )
+            logger.info(f"Baseline response: success={baseline_response.get('success', False)}, length={len(baseline_response.get('response', ''))}")
+        else:
+            baseline_response = {"success": True, "response": None}
         
         # Generate steered response (with vector injection)
         logger.info(f"Generating steered response with vector injection...")
@@ -559,7 +564,7 @@ async def apply_persona_steering(model_id, trait_id, steering_coefficient=1.0, u
                     "vector_layers": list(persona_vectors.keys())
                 }
             }
-            logger.info(f"SUCCESS! Real vector steering applied - Baseline: '{baseline_response.get('response', '')[:50]}...' | Steered: '{steered_response.get('response', '')[:50]}...'")
+            logger.info(f"SUCCESS! Real vector steering applied - Baseline: '{(baseline_response.get('response') or '(skipped)')[:50]}...' | Steered: '{steered_response.get('response', '')[:50]}...'")
         else:
             # Return error if either failed
             error_msg = []

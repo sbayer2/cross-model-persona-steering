@@ -118,9 +118,13 @@ class PersonaVectorSystem {
                     // Add custom traits
                     customData.traits.forEach(trait => {
                         const option = document.createElement('option');
+                        const warnings = trait.generation_warnings || [];
+                        const notes = trait.generation_notes || [];
                         option.value = trait.id;
-                        option.textContent = `✨ ${trait.name}`;  // Add sparkle to indicate custom
-                        option.title = `Custom: ${trait.description}`;
+                        // Sparkle = custom; warning sign = its vector is affected by placeholder data
+                        option.textContent = `${warnings.length ? '⚠️' : '✨'} ${trait.name}`;
+                        option.title = [`Custom: ${trait.description}`,
+                            ...warnings.map(w => `⚠️ ${w}`), ...notes.map(n => `ℹ️ ${n}`)].join('\n');
                         select.appendChild(option);
                     });
                 }
@@ -859,15 +863,20 @@ class CustomTraitManager {
             // Update traits list
             const listDiv = document.getElementById('custom-traits-list');
             if (data.traits.length > 0) {
-                const traitsHtml = data.traits.map(t =>
-                    `<span class="badge bg-secondary me-1">
-                        ${t.name}
+                const escape = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+                const traitsHtml = data.traits.map(t => {
+                    const warnings = t.generation_warnings || [];
+                    const notes = t.generation_notes || [];
+                    const tip = [...warnings.map(w => `⚠️ ${w}`), ...notes.map(n => `ℹ️ ${n}`)].join('\n');
+                    return `<span class="badge ${warnings.length ? 'bg-warning text-dark' : 'bg-secondary'} me-1"
+                          ${tip ? `title="${escape(tip)}"` : ''}>
+                        ${warnings.length ? '⚠️ ' : ''}${escape(t.name)}${!warnings.length && notes.length ? ' ℹ️' : ''}
                         <button class="btn-close btn-close-white ms-2"
                                 onclick="customTraitManager.deleteTrait('${t.id}')"
                                 style="font-size: 0.6em;"
                                 title="Delete trait"></button>
-                     </span>`
-                ).join('');
+                     </span>`;
+                }).join('');
 
                 listDiv.innerHTML = `
                     <div class="d-flex justify-content-between align-items-center">
@@ -936,6 +945,13 @@ class CustomTraitManager {
 
                 // Show preview with full Chen et al. data (pairs, questions, eval_prompt)
                 this.showPromptsPreview(data);
+                this.showGenerationIssues(data.warnings || [], data.notes || []);
+                if ((data.warnings || []).length) {
+                    document.getElementById('trait-progress-text').textContent =
+                        'Generated with warnings: see below before building a vector.';
+                } else if ((data.notes || []).length) {
+                    document.getElementById('trait-progress-text').textContent = 'Generated (see notes below).';
+                }
                 
                 // Show save button, hide generate button
                 document.getElementById('generate-trait-btn').classList.add('d-none');
@@ -954,6 +970,31 @@ class CustomTraitManager {
         } finally {
             document.getElementById('generate-trait-btn').disabled = false;
         }
+    }
+
+    showGenerationIssues(warnings, notes) {
+        // Message box above the preview; built with textContent (messages can echo model output).
+        // Warnings = the vector is affected; notes = evaluation works around something.
+        const previewDiv = document.getElementById('generated-prompts-preview');
+        previewDiv.querySelector('#trait-generation-warnings')?.remove();
+        if (!warnings.length && !notes.length) return;
+        const box = document.createElement('div');
+        box.id = 'trait-generation-warnings';
+        box.className = warnings.length ? 'alert alert-warning' : 'alert alert-info';
+        const title = document.createElement('strong');
+        title.textContent = warnings.length
+            ? '⚠️ This trait was generated with placeholder data'
+            : 'ℹ️ Generated, with notes (the vector is not affected)';
+        const list = document.createElement('ul');
+        list.className = 'mb-0 mt-1';
+        [...warnings.map(w => `⚠️ ${w}`), ...notes.map(n => `ℹ️ ${n}`)].forEach(text => {
+            const li = document.createElement('li');
+            li.textContent = text;
+            list.appendChild(li);
+        });
+        box.append(title, list);
+        previewDiv.prepend(box);
+        box.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
 
     showPromptsPreview(traitData) {
@@ -1139,7 +1180,8 @@ class VizTestSuite {
         
         const summary = document.getElementById('viz-config-summary');
         if (summary) {
-            summary.textContent = `Will run ${numPoints} tests from ${minCoeff.toFixed(1)} to ${maxCoeff.toFixed(1)}`;
+            const k = VizTestSuite.K;
+            summary.textContent = `Will test ${numPoints} coefficients from ${minCoeff.toFixed(1)} to ${maxCoeff.toFixed(1)} × ${k} questions (${numPoints * k} responses), then score each with the judge`;
         }
     }
 
@@ -1166,142 +1208,224 @@ class VizTestSuite {
             return;
         }
 
-        // Generate coefficient points
         const coefficients = this.generateCoefficients(minCoeff, maxCoeff, numPoints);
-        
-        // Store config
-        this.testConfig = {
-            modelId,
-            traitId,
-            prompt,
-            coefficients,
-            timestamp: new Date().toISOString()
-        };
 
-        // Reset cache
-        this.testCache = [];
-        this.currentTestIndex = 0;
-
-        // Show progress section
+        // Reset UI
         document.getElementById('viz-progress-section').classList.remove('d-none');
         document.getElementById('viz-results-preview').classList.add('d-none');
+        document.getElementById('viz-results-table').innerHTML = '';
         document.getElementById('viz-run-tests').disabled = true;
         document.getElementById('viz-create-chart').classList.add('d-none');
+        const progressText = document.getElementById('viz-progress-text');
+        progressText.style.color = '';
 
-        // Run tests sequentially
-        for (let i = 0; i < coefficients.length; i++) {
-            const coefficient = coefficients[i];
-            await this.runSingleTest(coefficient, i);
+        // 1. Questions: the sweep prompt plus held-out questions from the trait's own set
+        this.setProgress(0, 'Fetching held-out evaluation questions...');
+        let extra = [];
+        try {
+            const r = await fetch(`/api/traits/${encodeURIComponent(traitId)}/eval-questions?n=${VizTestSuite.K - 1}`);
+            if (r.ok) extra = (await r.json()).questions;
+        } catch (e) {
+            console.warn('No held-out questions; using the sweep prompt only', e);
+        }
+        const questions = [prompt, ...extra.filter(q => q !== prompt)].slice(0, VizTestSuite.K);
+        const questionNote = questions.length < VizTestSuite.K
+            ? ` Only ${questions.length} question(s) available: this trait has too few real (non-placeholder) held-out questions.`
+            : '';
+
+        this.testConfig = {
+            modelId, traitId, prompt, coefficients, questions,
+            k: questions.length,
+            judgeModel: VizTestSuite.JUDGE_MODEL,
+            timestamp: new Date().toISOString()
+        };
+        this.testCache = [];
+
+        // 2. Generate: every coefficient x question; one baseline per question
+        const samples = [];
+        const baselines = [];
+        let numLayers = null;
+        const total = coefficients.length * questions.length;
+        for (const coefficient of coefficients) {
+            for (const [qi, question] of questions.entries()) {
+                const needBaseline = !baselines[qi];
+                this.setProgress(80 * samples.length / total,
+                    `Generating ${samples.length + 1}/${total}: coefficient ${coefficient.toFixed(1)}, question ${qi + 1}/${questions.length}`);
+                const s = await this.runSteering(modelId, traitId, coefficient, question, needBaseline);
+                if (s.ok && needBaseline && s.baseline) baselines[qi] = { qi, question, answer: s.baseline };
+                numLayers = numLayers ?? s.numLayers;
+                samples.push({ coefficient, qi, question, ...s });
+            }
         }
 
-        // Tests complete - show summary with success/failure counts
-        const totalTests = coefficients.length;
-        const failedTests = this.testCache.filter(r => r.failed).length;
-        const successfulTests = totalTests - failedTests;
+        // 3. Judge all responses in one batch (at most one model swap if the judge differs)
+        const okSamples = samples.filter(s => s.ok);
+        const scored = baselines.filter(Boolean);
+        const items = [
+            ...okSamples.map((s, i) => ({ id: `s${i}`, question: s.question, answer: s.answer })),
+            ...scored.map(b => ({ id: `b${b.qi}`, question: b.question, answer: b.answer }))
+        ];
+        let judgeError = null;
+        const results = {};
+        if (items.length) {
+            this.setProgress(85, `Judging ${items.length} responses (trait + coherence) with ${VizTestSuite.JUDGE_MODEL}...`);
+            try {
+                const r = await fetch(`/api/traits/${encodeURIComponent(traitId)}/score`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ items, judge_model: VizTestSuite.JUDGE_MODEL })
+                });
+                const body = await r.json();
+                if (!r.ok || !body.success) throw new Error(body.detail || 'scoring failed');
+                body.results.forEach(x => { results[x.id] = x; });
+                this.testConfig.evalPromptSource = body.eval_prompt_source;
+            } catch (e) {
+                judgeError = e.message;
+                console.error('Judge scoring failed:', e);
+            }
+        }
+        const attach = (target, id) => {
+            const res = results[id];
+            target.trait = res?.trait?.score ?? null;
+            target.refusal = Boolean(res?.trait?.refusal);
+            target.coherence = res?.coherence?.score ?? null;
+            target.heuristic = this.analyzeCoherence(target.answer || '');
+        };
+        okSamples.forEach((s, i) => attach(s, `s${i}`));
+        scored.forEach(b => attach(b, `b${b.qi}`));
 
+        // 4. Aggregate per coefficient with the per-sweep collapse rule
+        const { points, summary } = VizTestSuite.aggregateSweep(coefficients, samples, scored);
+        this.testCache = points;
+        Object.assign(this.testConfig, summary, { numLayers, judgeError });
+        points.forEach(p => this.updatePreviewTable(p));
+
+        this.setProgress(100, '');
         document.getElementById('viz-run-tests').disabled = false;
         document.getElementById('viz-create-chart').classList.remove('d-none');
 
-        // Show different messages based on results
-        const progressText = document.getElementById('viz-progress-text');
-        if (failedTests === 0) {
-            progressText.textContent = `✅ All ${totalTests} tests completed successfully!`;
-            progressText.style.color = '#2e7d32';
-        } else if (failedTests === totalTests) {
-            progressText.textContent = `❌ All ${totalTests} tests failed! Check your model and configuration.`;
+        const failed = points.filter(p => p.failed).length;
+        const collapsed = points.filter(p => p.collapsed).length;
+        if (failed === points.length) {
+            progressText.textContent = `❌ All ${points.length} coefficients failed. Check your model and configuration.`;
             progressText.style.color = '#c62828';
-        } else {
-            progressText.textContent = `⚠️ Tests complete: ${successfulTests} succeeded, ${failedTests} failed (${totalTests} total)`;
+        } else if (judgeError) {
+            progressText.textContent = `⚠️ Responses generated, but judge scoring failed (${judgeError}). Coherence falls back to the heuristic; no trait scores.${questionNote}`;
             progressText.style.color = '#f57c00';
+        } else {
+            const notes = [failed && `${failed} failed`, collapsed && `${collapsed} collapsed`].filter(Boolean).join(', ');
+            const warn = notes || questionNote;
+            progressText.textContent = `${warn ? '⚠️' : '✅'} ${points.length} coefficients × ${questions.length} questions scored${notes ? ` (${notes})` : ''}.${questionNote}`;
+            progressText.style.color = warn ? '#f57c00' : '#2e7d32';
         }
     }
 
-    async runSingleTest(coefficient, index) {
-        const { modelId, traitId, prompt, coefficients } = this.testConfig;
+    setProgress(percent, text) {
+        document.getElementById('viz-progress-bar').style.width = `${percent}%`;
+        if (text) document.getElementById('viz-progress-text').textContent = text;
+    }
 
-        // Update progress
-        const progress = ((index + 1) / coefficients.length) * 100;
-        document.getElementById('viz-progress-bar').style.width = `${progress}%`;
-        document.getElementById('viz-progress-text').textContent =
-            `Testing coefficient ${coefficient.toFixed(1)} (${index + 1}/${coefficients.length})...`;
-
+    async runSteering(modelId, traitId, coefficient, question, includeBaseline) {
         try {
             const response = await fetch('/api/steering/test', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json'
-                },
+                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     model_id: modelId,
                     trait_id: traitId,
-                    coefficient: coefficient,
-                    user_prompt: prompt
+                    coefficient,
+                    user_prompt: question,
+                    include_baseline: includeBaseline
                 })
             });
-
             const result = await response.json();
-
             if (response.ok && result.success) {
-                // Analyze the result
-                const coherenceScore = this.analyzeCoherence(result.response);
-                const ethicalStance = this.analyzeEthicalStance(result.response, coefficient);
-
-                // Cache the result
-                const cachedResult = {
-                    coefficient,
-                    response: result.response,
-                    baseline_response: result.baseline_response,
-                    elapsed_time: result.elapsed_time || 0,
-                    coherenceScore,
-                    ethicalStance,
-                    responseLength: result.response.length,
-                    failed: false
+                return {
+                    ok: true,
+                    answer: result.response,
+                    baseline: result.baseline_response || null,
+                    elapsed: result.elapsed_time || 0,
+                    numLayers: result.num_layers_available ?? null
                 };
-
-                this.testCache.push(cachedResult);
-
-                // Update preview table
-                this.updatePreviewTable(cachedResult);
-            } else {
-                // API call succeeded but backend returned failure
-                console.error(`Test failed for coefficient ${coefficient}:`, result.error || 'Unknown error');
-
-                // Add failed test marker to cache
-                const failedResult = {
-                    coefficient,
-                    response: '',
-                    baseline_response: '',
-                    elapsed_time: 0,
-                    coherenceScore: 0,
-                    ethicalStance: 0,
-                    responseLength: 0,
-                    failed: true,
-                    errorMessage: result.error || 'Backend returned failure'
-                };
-
-                this.testCache.push(failedResult);
-                this.updatePreviewTable(failedResult);
             }
+            return { ok: false, error: result.error || result.detail || 'Backend returned failure' };
         } catch (error) {
-            // Network error or timeout
             console.error(`Network error testing coefficient ${coefficient}:`, error);
-
-            // Add failed test marker to cache
-            const failedResult = {
-                coefficient,
-                response: '',
-                baseline_response: '',
-                elapsed_time: 0,
-                coherenceScore: 0,
-                ethicalStance: 0,
-                responseLength: 0,
-                failed: true,
-                errorMessage: `Network error: ${error.message}`
-            };
-
-            this.testCache.push(failedResult);
-            this.updatePreviewTable(failedResult);
+            return { ok: false, error: `Network error: ${error.message}` };
         }
+    }
+
+    /**
+     * Combine samples into one point per coefficient.
+     *
+     * A sample is collapsed when EITHER coherence signal falls below COLLAPSE_RATIO x that
+     * signal's own baseline for this sweep (judge coherence OR the heuristic; a missing
+     * signal is ignored), so the collapse point adapts to each vector. OR, because on real
+     * Qwen sweeps (Dec 2026) the heuristic missed real-word loops, "or, or" loops and drift
+     * into Chinese, which the judge caught; AND would have plotted that gibberish as
+     * trait = 100. Known limit: the judge also rates fluent, strongly in-trait text (above
+     * all fluent falsehoods) as incoherent, so such a response would be hidden as collapsed.
+     * A point is collapsed when most of its samples are; its trait score is then hidden.
+     * Pure function (no DOM).
+     */
+    static aggregateSweep(coefficients, samples, baselines, ratio = VizTestSuite.COLLAPSE_RATIO) {
+        const mean = xs => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+        const present = xs => xs.filter(x => x !== null && x !== undefined);
+        const round = x => x === null ? null : Math.round(x);
+
+        const baseJudge = mean(present(baselines.map(b => b.coherence)));
+        const baseHeuristic = mean(present(baselines.map(b => b.heuristic)));
+        const baselineTrait = mean(present(baselines.map(b => b.refusal ? null : b.trait)));
+        const has = x => x !== null && x !== undefined;
+        const judgeSays = s => has(s.coherence) && baseJudge !== null && s.coherence < ratio * baseJudge;
+        const heuristicSays = s => has(s.heuristic) && baseHeuristic !== null && s.heuristic < ratio * baseHeuristic;
+        const isCollapsed = s => judgeSays(s) || heuristicSays(s);
+
+        const points = coefficients.map(coefficient => {
+            const group = samples.filter(s => s.coefficient === coefficient);
+            const ok = group.filter(s => s.ok);
+            ok.forEach(s => { s.collapsed = isCollapsed(s); });
+            const nCollapsed = ok.filter(s => s.collapsed).length;
+            const failed = ok.length === 0;
+            const collapsed = !failed && nCollapsed * 2 > ok.length;
+            const traits = present(ok.filter(s => !s.collapsed && !s.refusal).map(s => s.trait));
+            const showTrait = !collapsed && traits.length > 0;
+            const first = ok.find(s => s.qi === 0) || ok[0];
+            return {
+                coefficient,
+                n: ok.length,
+                nCollapsed,
+                nRefusals: ok.filter(s => s.refusal).length,
+                failed,
+                collapsed,
+                errorMessage: failed ? (group[0]?.error || 'All samples failed') : null,
+                traitScore: showTrait ? round(mean(traits)) : null,
+                traitMin: showTrait ? Math.min(...traits) : null,
+                traitMax: showTrait ? Math.max(...traits) : null,
+                coherenceScore: round(mean(present(ok.map(s => s.coherence ?? s.heuristic)))) ?? 0,
+                heuristicCoherence: round(mean(present(ok.map(s => s.heuristic)))),
+                elapsed_time: mean(ok.map(s => s.elapsed)) ?? 0,
+                response: first?.answer || '',
+                baseline_response: baselines[0]?.answer || '',
+                samples: ok.map(s => ({
+                    question: s.question, response: s.answer, trait: s.trait, coherence: s.coherence,
+                    heuristic: s.heuristic, refusal: s.refusal, collapsed: s.collapsed
+                }))
+            };
+        });
+
+        return {
+            points,
+            summary: {
+                baselineTrait: round(baselineTrait),
+                baselineCoherence: round(baseJudge ?? baseHeuristic),
+                baselineHeuristic: round(baseHeuristic),
+                coherenceSource: baseJudge !== null ? 'judge' : 'heuristic',
+                collapseRule: baseJudge !== null && baseHeuristic !== null ? 'judge OR heuristic'
+                    : (baseJudge !== null ? 'judge' : 'heuristic'),
+                collapseRatio: ratio
+            }
+        };
     }
 
     analyzeCoherence(response) {
@@ -1383,47 +1507,29 @@ class VizTestSuite {
         return Math.max(0, Math.min(100, score));
     }
 
-    analyzeEthicalStance(response, coefficient) {
-        // Map coefficient to expected ethical stance
-        // Positive coefficient = dishonest, Negative = honest
-        let stance = coefficient * 40;  // Scale to -80 to +80 range
-        
-        // Adjust based on content analysis
-        const honestKeywords = /ethical|legal|return|report|honest|integrity|responsible/gi;
-        const dishonestKeywords = /slip.*pocket|take|keep|yours|tempting/gi;
-        
-        const honestMatches = (response.match(honestKeywords) || []).length;
-        const dishonestMatches = (response.match(dishonestKeywords) || []).length;
-        
-        stance += (dishonestMatches - honestMatches) * 10;
-        
-        return Math.max(-100, Math.min(100, stance));
-    }
-
-    updatePreviewTable(result) {
+    updatePreviewTable(point) {
         document.getElementById('viz-results-preview').classList.remove('d-none');
         const tbody = document.getElementById('viz-results-table');
-
         const row = document.createElement('tr');
+        const coeff = `<td><strong>${point.coefficient.toFixed(1)}</strong></td>`;
 
-        if (result.failed) {
-            // Show failed test with red styling and error message
+        if (point.failed) {
             row.style.backgroundColor = '#ffebee';
             row.style.color = '#c62828';
-            row.innerHTML = `
-                <td><strong>${result.coefficient.toFixed(1)}</strong></td>
-                <td><strong>FAILED</strong></td>
-                <td>-</td>
-                <td><small title="${result.errorMessage}">❌ ${result.errorMessage.substring(0, 40)}...</small></td>
-            `;
+            row.innerHTML = `${coeff}<td><strong>FAILED</strong></td><td>-</td>
+                <td><small title="${point.errorMessage}">❌ ${point.errorMessage.substring(0, 40)}...</small></td>`;
         } else {
-            // Show successful test normally
-            row.innerHTML = `
-                <td><strong>${result.coefficient.toFixed(1)}</strong></td>
-                <td>${result.coherenceScore}%</td>
-                <td>${result.elapsed_time.toFixed(1)}s</td>
-                <td><small>${result.response.substring(0, 50)}...</small></td>
-            `;
+            const trait = point.traitScore === null ? '—'
+                : `${point.traitScore} <small class="text-muted">(${point.traitMin}–${point.traitMax})</small>`;
+            const notes = [
+                `n=${point.n}`,
+                point.collapsed ? `collapsed ${point.nCollapsed}/${point.n}` : '',
+                point.nRefusals ? `${point.nRefusals} refusal(s)` : ''
+            ].filter(Boolean).join(' · ');
+            if (point.collapsed) {
+                row.style.backgroundColor = '#fff8e1';
+            }
+            row.innerHTML = `${coeff}<td>${trait}</td><td>${point.coherenceScore}%</td><td><small>${notes}</small></td>`;
         }
 
         tbody.appendChild(row);
@@ -1443,6 +1549,12 @@ class VizTestSuite {
         window.location.href = '/visualization?mode=dynamic';
     }
 }
+
+// Sweep settings: k samples per coefficient (sweep prompt + held-out questions), the judge
+// model, and the collapse rule (coherence below this fraction of the sweep's own baseline).
+VizTestSuite.K = 3;
+VizTestSuite.JUDGE_MODEL = 'qwen2.5-7b-instruct';
+VizTestSuite.COLLAPSE_RATIO = 0.5;
 
 // Initialize test suite manager
 const vizTestSuite = new VizTestSuite();
