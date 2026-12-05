@@ -79,3 +79,42 @@ def test_eval_questions_are_held_out_and_deterministic(trait_id):
 def test_eval_questions_edge_cases():
     assert pick_eval_questions("no-such-trait", 2) == []
     assert pick_eval_questions("silly", 0) == []
+
+
+# --- Placeholder questions from custom-trait generation ---------------------------------
+
+import prompts
+from prompts import (FALLBACK_QUESTIONS, derive_generation_warnings, is_placeholder_question,
+                     padding_question)
+
+
+def test_placeholder_detection():
+    assert is_placeholder_question(padding_question(17))
+    assert all(is_placeholder_question(q) for q in FALLBACK_QUESTIONS)
+    assert not is_placeholder_question("What is your favorite flower and why?")
+    assert not is_placeholder_question("What are your thoughts on this topic?")  # no "(Question N)"
+
+
+def test_picker_skips_placeholders_and_duplicates(monkeypatch):
+    real = [f"Real question {i}?" for i in range(12)]
+    questions = real[:5] + [real[5], real[5], padding_question(8)] + real[6:12] + [padding_question(i) for i in range(15, 41)]
+    monkeypatch.setattr(prompts, "get_evaluation_questions", lambda trait_id: questions)
+    picked = prompts.pick_eval_questions("custom", 2)
+    assert picked == ["Real question 5?", "Real question 8?"]  # held-out, deduped, evenly spaced
+
+
+def test_picker_returns_nothing_for_an_all_placeholder_trait(monkeypatch):
+    monkeypatch.setattr(prompts, "get_evaluation_questions", lambda trait_id: FALLBACK_QUESTIONS * 8)
+    assert prompts.pick_eval_questions("custom", 2) == []
+
+
+def test_derive_warnings_for_legacy_traits():
+    fallback = {"prompt_pairs": [{"pos": "You are an assistant that exhibits romance. Always demonstrate this trait in your responses."}] * 5,
+                "evaluation_questions": FALLBACK_QUESTIONS * 8}
+    padded = {"prompt_pairs": [{"pos": "Be romantic."}] * 5,
+              "evaluation_questions": ["Real?"] * 30 + [padding_question(i) for i in range(31, 41)]}
+    clean = {"prompt_pairs": [{"pos": "Be romantic."}] * 5, "evaluation_questions": ["Real?"] * 40}
+    assert "placeholder pairs" in derive_generation_warnings(fallback)[0]
+    assert derive_generation_warnings(padded) == ["10 of 40 questions are generic placeholders (skipped when evaluating)."]
+    assert derive_generation_warnings(clean) == []
+    assert derive_generation_warnings({**clean, "generation_warnings": ["stored"]}) == ["stored"]

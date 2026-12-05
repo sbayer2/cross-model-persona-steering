@@ -118,9 +118,13 @@ class PersonaVectorSystem {
                     // Add custom traits
                     customData.traits.forEach(trait => {
                         const option = document.createElement('option');
+                        const warnings = trait.generation_warnings || [];
                         option.value = trait.id;
-                        option.textContent = `✨ ${trait.name}`;  // Add sparkle to indicate custom
-                        option.title = `Custom: ${trait.description}`;
+                        // Sparkle = custom; warning sign = generated with placeholder data
+                        option.textContent = `${warnings.length ? '⚠️' : '✨'} ${trait.name}`;
+                        option.title = warnings.length
+                            ? `Custom: ${trait.description}\n⚠️ ${warnings.join('\n⚠️ ')}`
+                            : `Custom: ${trait.description}`;
                         select.appendChild(option);
                     });
                 }
@@ -859,15 +863,18 @@ class CustomTraitManager {
             // Update traits list
             const listDiv = document.getElementById('custom-traits-list');
             if (data.traits.length > 0) {
-                const traitsHtml = data.traits.map(t =>
-                    `<span class="badge bg-secondary me-1">
-                        ${t.name}
+                const escape = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+                const traitsHtml = data.traits.map(t => {
+                    const warnings = t.generation_warnings || [];
+                    return `<span class="badge ${warnings.length ? 'bg-warning text-dark' : 'bg-secondary'} me-1"
+                          ${warnings.length ? `title="${escape(warnings.join('\n'))}"` : ''}>
+                        ${warnings.length ? '⚠️ ' : ''}${escape(t.name)}
                         <button class="btn-close btn-close-white ms-2"
                                 onclick="customTraitManager.deleteTrait('${t.id}')"
                                 style="font-size: 0.6em;"
                                 title="Delete trait"></button>
-                     </span>`
-                ).join('');
+                     </span>`;
+                }).join('');
 
                 listDiv.innerHTML = `
                     <div class="d-flex justify-content-between align-items-center">
@@ -936,6 +943,11 @@ class CustomTraitManager {
 
                 // Show preview with full Chen et al. data (pairs, questions, eval_prompt)
                 this.showPromptsPreview(data);
+                this.showGenerationWarnings(data.warnings || []);
+                if ((data.warnings || []).length) {
+                    document.getElementById('trait-progress-text').textContent =
+                        'Generated with warnings: see below before building a vector.';
+                }
                 
                 // Show save button, hide generate button
                 document.getElementById('generate-trait-btn').classList.add('d-none');
@@ -954,6 +966,28 @@ class CustomTraitManager {
         } finally {
             document.getElementById('generate-trait-btn').disabled = false;
         }
+    }
+
+    showGenerationWarnings(warnings) {
+        // Warning box above the preview; built with textContent (warnings can echo model output)
+        const previewDiv = document.getElementById('generated-prompts-preview');
+        previewDiv.querySelector('#trait-generation-warnings')?.remove();
+        if (!warnings.length) return;
+        const box = document.createElement('div');
+        box.id = 'trait-generation-warnings';
+        box.className = 'alert alert-warning';
+        const title = document.createElement('strong');
+        title.textContent = '⚠️ This trait was generated with placeholder data';
+        const list = document.createElement('ul');
+        list.className = 'mb-0 mt-1';
+        warnings.forEach(w => {
+            const li = document.createElement('li');
+            li.textContent = w;
+            list.appendChild(li);
+        });
+        box.append(title, list);
+        previewDiv.prepend(box);
+        box.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
 
     showPromptsPreview(traitData) {
@@ -1188,6 +1222,9 @@ class VizTestSuite {
             console.warn('No held-out questions; using the sweep prompt only', e);
         }
         const questions = [prompt, ...extra.filter(q => q !== prompt)].slice(0, VizTestSuite.K);
+        const questionNote = questions.length < VizTestSuite.K
+            ? ` Only ${questions.length} question(s) available: this trait has too few real (non-placeholder) held-out questions.`
+            : '';
 
         this.testConfig = {
             modelId, traitId, prompt, coefficients, questions,
@@ -1265,12 +1302,13 @@ class VizTestSuite {
             progressText.textContent = `❌ All ${points.length} coefficients failed. Check your model and configuration.`;
             progressText.style.color = '#c62828';
         } else if (judgeError) {
-            progressText.textContent = `⚠️ Responses generated, but judge scoring failed (${judgeError}). Coherence falls back to the heuristic; no trait scores.`;
+            progressText.textContent = `⚠️ Responses generated, but judge scoring failed (${judgeError}). Coherence falls back to the heuristic; no trait scores.${questionNote}`;
             progressText.style.color = '#f57c00';
         } else {
             const notes = [failed && `${failed} failed`, collapsed && `${collapsed} collapsed`].filter(Boolean).join(', ');
-            progressText.textContent = `${notes ? '⚠️' : '✅'} ${points.length} coefficients × ${questions.length} questions scored${notes ? ` (${notes})` : ''}.`;
-            progressText.style.color = notes ? '#f57c00' : '#2e7d32';
+            const warn = notes || questionNote;
+            progressText.textContent = `${warn ? '⚠️' : '✅'} ${points.length} coefficients × ${questions.length} questions scored${notes ? ` (${notes})` : ''}.${questionNote}`;
+            progressText.style.color = warn ? '#f57c00' : '#2e7d32';
         }
     }
 

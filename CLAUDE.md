@@ -115,9 +115,16 @@ backend/
   baseline line, gaps at collapsed points; stat cards from `computeInsights` (stable zone, collapse
   points, vector layers, trait shift). The static example page is unchanged.
 - **📊 Thermostat Viz** button: dynamic chart if the cache exists, otherwise the static example.
-- **✨ Custom Trait** modal (`CustomTraitManager`) → `POST /api/traits/generate-custom`: Qwen generates 5
-  instruction pairs, 40 questions and an eval prompt (temperature fixed at 0.5); max 5 custom traits,
-  stored in `backend/data/custom_traits.json` (not tracked in git).
+- **✨ Custom Trait** modal (`CustomTraitManager`) → `POST /api/traits/generate-custom`: local Qwen2.5-7B
+  generates 5 instruction pairs, 40 questions and an eval prompt (temperature fixed at 0.5; the modal's
+  temperature/pair-count are ignored); max 5 custom traits, stored in `backend/data/custom_traits.json`
+  (not tracked in git). Extraction uses all 5 pairs but only the first 5 questions.
+  - **Placeholder data is flagged, not silent.** If Qwen returns < 40 questions they are padded with
+    `padding_question()`; if its JSON can't be parsed, generic `FALLBACK_*` pairs/questions are saved.
+    Both add `generation_warnings` (stored, returned, and derived for older traits by
+    `prompts.derive_generation_warnings`), shown as a warning box after generation, an amber ⚠️ badge,
+    and ⚠️ instead of ✨ in the trait dropdowns. `pick_eval_questions` skips placeholders and duplicates,
+    so a sweep on such a trait can run with fewer than 3 questions (it says so).
 
 ## API
 
@@ -198,8 +205,9 @@ backend/
 
 ## Testing
 
-- `tests/` (pytest, 29 cases): judge helpers and the held-out question picker; API tests for
-  `/score`, `/eval-questions` and `include_baseline` with `get_model_response` mocked.
+- `tests/` (pytest, 38 cases): judge helpers, the held-out question picker and placeholder skipping;
+  API tests for `/score`, `/eval-questions`, `include_baseline` and custom-trait generation warnings
+  (clean, padded, unparseable) with `get_model_response` mocked and data in a temp folder.
   `tests/conftest.py` chdirs into `backend/` because the app uses paths relative to it.
 - `scripts/judge_calibration.py`: real-model check that the judge separates clearly-trait from
   clearly-control texts (silly vs serious, dishonest vs honest). Needs the running app and Qwen.

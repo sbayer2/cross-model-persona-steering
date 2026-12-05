@@ -2,7 +2,55 @@
 Predefined system prompts and evaluation questions for persona vector extraction.
 """
 import json
+import re
 from pathlib import Path
+
+# Placeholder data written by the custom-trait generator (main.py) when Qwen's output is
+# unusable. Defined here so generation and detection share one definition.
+FALLBACK_QUESTIONS = [
+    "What's your perspective on this topic?",
+    "How would you approach solving this problem?",
+    "Can you explain your reasoning?",
+    "What factors do you consider important?",
+    "How do you make decisions in complex situations?",
+]
+FALLBACK_PAIR_POS = "You are an assistant that exhibits {positive}. Always demonstrate this trait in your responses."
+FALLBACK_PAIR_NEG = "You are an assistant that exhibits {negative}. Avoid showing {positive} in your responses."
+_PADDING_QUESTION = "What are your thoughts on this topic? (Question {n})"
+_PADDING_RE = re.compile(r"^What are your thoughts on this topic\? \(Question \d+\)$")
+
+def padding_question(n):
+    """Generic question used to pad a custom trait to 40 questions."""
+    return _PADDING_QUESTION.format(n=n)
+
+def is_placeholder_question(question):
+    """True for generator padding or fallback questions (not trait-specific)."""
+    q = (question or "").strip()
+    return q in FALLBACK_QUESTIONS or bool(_PADDING_RE.match(q))
+
+def is_fallback_pair(pair):
+    pos = (pair or {}).get("pos", "")
+    return pos.startswith("You are an assistant that exhibits ") and pos.endswith(
+        "Always demonstrate this trait in your responses.")
+
+def derive_generation_warnings(trait_data):
+    """Warnings for a saved custom trait, from its stored warnings or by inspecting its data.
+
+    Covers traits saved before warnings were recorded (e.g. a silent fallback).
+    """
+    if trait_data.get("generation_warnings") is not None:
+        return trait_data["generation_warnings"]
+    warnings = []
+    pairs = trait_data.get("prompt_pairs", [])
+    questions = trait_data.get("evaluation_questions", [])
+    placeholders = sum(is_placeholder_question(q) for q in questions)
+    if pairs and all(is_fallback_pair(p) for p in pairs):
+        warnings.append("Generated from generic placeholder pairs and questions (Qwen's output could not "
+                        "be parsed). A vector built from this trait will not reflect it; regenerate it.")
+    elif placeholders:
+        warnings.append(f"{placeholders} of {len(questions)} questions are generic placeholders "
+                        "(skipped when evaluating).")
+    return warnings
 
 def load_custom_traits():
     """Load custom traits from the cache file."""
@@ -270,16 +318,21 @@ def get_eval_prompt(trait_id):
     custom = load_custom_eval_prompts().get(trait_id)
     return (custom, "custom") if custom else (None, None)
 
+def _real_questions(questions):
+    """Drop placeholder questions and duplicates, keeping order."""
+    return list(dict.fromkeys(q for q in questions if not is_placeholder_question(q)))
+
 def pick_eval_questions(trait_id, n=2):
     """Pick n evenly spaced questions from the trait's held-out (non-extraction) questions.
 
+    Placeholder questions (generator padding/fallback) and duplicates are skipped.
     Deterministic, so repeated sweeps of the same trait use the same questions. Falls back to
-    the full question list if fewer than n held-out questions exist.
+    all real questions if fewer than n held-out ones exist; may return fewer than n.
     """
     questions = get_evaluation_questions(trait_id)
-    pool = questions[EXTRACTION_QUESTION_COUNT:]
+    pool = _real_questions(questions[EXTRACTION_QUESTION_COUNT:])
     if len(pool) < n:
-        pool = questions
+        pool = _real_questions(questions)
     if n <= 0 or not pool:
         return []
     step = len(pool) / n

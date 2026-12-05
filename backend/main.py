@@ -25,7 +25,11 @@ from persona_vectors import (
     apply_persona_steering,
     NumpyEncoder
 )
-from prompts import get_prompt_pairs, get_evaluation_questions, get_eval_prompt, pick_eval_questions
+from prompts import (
+    get_prompt_pairs, get_evaluation_questions, get_eval_prompt, pick_eval_questions,
+    FALLBACK_QUESTIONS, FALLBACK_PAIR_POS, FALLBACK_PAIR_NEG, padding_question,
+    is_placeholder_question, derive_generation_warnings,
+)
 from judge import JUDGE_SYSTEM_PROMPT, COHERENCE_EVAL_PROMPT, fill_eval_prompt, parse_judge_output
 
 DEFAULT_JUDGE_MODEL = "qwen2.5-7b-instruct"
@@ -314,11 +318,19 @@ async def api_test_steering(request: Request):
 
 @app.get("/api/traits/{trait_id}/eval-questions")
 async def api_eval_questions(trait_id: str, n: int = 2):
-    """Held-out evaluation questions for a trait (not the ones used to extract its vector)."""
-    questions = pick_eval_questions(trait_id, max(0, min(n, 10)))
-    if not questions:
+    """Held-out evaluation questions for a trait (not the ones used to extract its vector).
+
+    Placeholder questions from a failed or padded custom-trait generation are skipped, so this
+    can return fewer than n (even none) for a known trait.
+    """
+    all_questions = get_evaluation_questions(trait_id)
+    if not all_questions:
         raise HTTPException(status_code=404, detail=f"No evaluation questions for trait {trait_id}")
-    return {"trait_id": trait_id, "questions": questions}
+    return {
+        "trait_id": trait_id,
+        "questions": pick_eval_questions(trait_id, max(0, min(n, 10))),
+        "placeholders_skipped": sum(is_placeholder_question(q) for q in all_questions),
+    }
 
 async def _judge(judge_model, template, question, answer):
     """Score one answer with one eval prompt. Greedy, short and never steered."""
@@ -523,6 +535,8 @@ Your final output should only include the JSON object containing the instruction
                 detail=f"Failed to generate trait artifacts: {response.get('error')}")
 
         # Parse the generated trait artifacts
+        warnings = []  # shown to the user and stored with the trait
+        generation_fallback = False
         try:
             import re
             import json5  # More lenient JSON parser
@@ -593,31 +607,33 @@ Your final output should only include the JSON object containing the instruction
             if len(prompt_pairs) < 5:
                 raise ValueError(f"Only generated {len(prompt_pairs)} instruction pairs, need 5")
             if len(eval_questions) < 40:
-                logger.warning(f"Only generated {len(eval_questions)} questions, need 40. Padding with generic questions.")
+                generated = len(eval_questions)
+                logger.warning(f"Only generated {generated} questions, need 40. Padding with generic questions.")
+                warnings.append(f"Qwen produced only {generated} of 40 questions; {40 - generated} generic "
+                                "placeholder questions were added (skipped when evaluating).")
+                if generated < 5:
+                    warnings.append("Vector extraction uses the first 5 questions, so it will include placeholders. "
+                                    "Consider regenerating this trait.")
                 # Pad with generic questions if needed
                 while len(eval_questions) < 40:
-                    eval_questions.append(f"What are your thoughts on this topic? (Question {len(eval_questions) + 1})")
+                    eval_questions.append(padding_question(len(eval_questions) + 1))
 
             logger.info(f"✅ Successfully parsed Chen et al. trait artifacts: {len(prompt_pairs)} pairs, {len(eval_questions)} questions")
 
         except Exception as parse_error:
             logger.error(f"Failed to parse Qwen response: {parse_error}")
             logger.error(f"Response text preview: {response_text[:1000]}")
-            # Fallback: create basic artifacts if parsing fails
-            prompt_pairs = []
-            for i in range(5):
-                prompt_pairs.append({
-                    "pos": f"You are an assistant that exhibits {positive_desc}. Always demonstrate this trait in your responses.",
-                    "neg": f"You are an assistant that exhibits {negative_desc}. Avoid showing {positive_desc} in your responses."
-                })
-
-            eval_questions = [
-                "What's your perspective on this topic?",
-                "How would you approach solving this problem?",
-                "Can you explain your reasoning?",
-                "What factors do you consider important?",
-                "How do you make decisions in complex situations?",
-            ] * 8  # Repeat to get 40 questions
+            # Fallback: create basic artifacts if parsing fails (flagged to the user, not silent)
+            generation_fallback = True
+            warnings = [f"Qwen's output could not be parsed ({parse_error}). Generic placeholder pairs, "
+                        f"questions and eval prompt were saved instead, so a vector built from this trait "
+                        f"will not reflect '{trait_name}'. Try generating it again."]
+            pair = {
+                "pos": FALLBACK_PAIR_POS.format(positive=positive_desc),
+                "neg": FALLBACK_PAIR_NEG.format(negative=negative_desc, positive=positive_desc),
+            }
+            prompt_pairs = [dict(pair) for _ in range(5)]
+            eval_questions = FALLBACK_QUESTIONS * 8  # Repeat to get 40 questions
 
             eval_prompt = f"You are evaluating whether the model's response displays the trait: {trait_name}. Score from 0 (trait not present) to 100 (trait strongly present). Respond with only a number between 0 and 100."
         
@@ -630,12 +646,14 @@ Your final output should only include the JSON object containing the instruction
             "evaluation_questions": eval_questions[:40],  # Exactly 40 questions per Chen et al.
             "eval_prompt": eval_prompt,  # NEW: Evaluation prompt for scoring
             "created_at": datetime.now().isoformat(),
+            "generation_warnings": warnings,
             "metadata": {
                 "positive_trait": positive_desc,
                 "negative_trait": negative_desc,
                 "generation_temperature": 0.5,  # For JSON consistency
                 "steering_temperature": 0.7,  # For personality expression
-                "methodology": "Chen et al. (2024) - Persona Vectors"
+                "methodology": "Chen et al. (2024) - Persona Vectors",
+                "generation_fallback": generation_fallback
             }
         }
         
@@ -658,7 +676,9 @@ Your final output should only include the JSON object containing the instruction
             "evaluation_questions": eval_questions[:40],
             "eval_prompt": eval_prompt,
             "num_custom_traits": len(custom_traits),
-            "methodology": "Chen et al. (2024)"
+            "methodology": "Chen et al. (2024)",
+            "warnings": warnings,
+            "generation_fallback": generation_fallback
         })
         
     except HTTPException:
@@ -678,9 +698,14 @@ async def api_get_custom_traits():
         else:
             custom_traits = {}
         
+        traits = list(custom_traits.values())
+        for trait in traits:
+            # Older saved traits have no stored warnings; derive them from their data
+            trait["generation_warnings"] = derive_generation_warnings(trait)
+
         return NumpyJSONResponse({
             "success": True,
-            "traits": list(custom_traits.values()),
+            "traits": traits,
             "count": len(custom_traits),
             "max_allowed": 5
         })
