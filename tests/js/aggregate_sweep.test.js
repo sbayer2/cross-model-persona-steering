@@ -2,7 +2,7 @@
 // Loads the app's real backend/static/js/main.js in a sandbox with a stub DOM, so the code under
 // test is exactly what the browser runs. No server, model or browser needed.
 //
-// Run from the repo root:  node --test tests/js
+// Run from the repo root:  node --test tests/js/*.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

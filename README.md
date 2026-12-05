@@ -53,12 +53,21 @@ Based on Chen et al. (2024) "Persona Vectors: Monitoring and Controlling Charact
 - **Smart Caching**: Manage up to 5 custom traits with automatic oldest removal
 - **Temperature Control**: Adjustable generation temperature (0.6-0.8) for diversity
 
-### 📊 Advanced Visualization (October 2025 Update)
-- **Dynamic Thermostat Effect**: Interactive Chart.js dual-axis visualization
-  - Left Y-axis: Response Coherence (0-100 quality score)
-  - Right Y-axis: Trait Expression (negative ← → positive)
-  - Real-time data from batch testing with full response context
-- **5-Point Spectrum Analysis**: Automated testing at coefficients -2.0, -1.0, 0.0, 1.0, 2.0
+### 📊 Judge-Scored Thermostat Chart (v1.3.0, December 2026)
+- **Measured, not plotted**: each sweep runs N coefficients (default 9, −2.0 to +2.0) × 3 questions
+  (the sweep prompt plus 2 held-out questions never used for extraction), with one unsteered
+  baseline per question. A judge model (Qwen2.5-7B, greedy, never steered) scores every response
+  for the trait (Chen et al. eval prompt, 0–100) and for coherence.
+- **Collapse gate**: a response counts as collapsed if the judge's coherence score **or** the text
+  heuristic falls below half of its own unsteered baseline; a coefficient is collapsed if most of
+  its responses are, and its trait score is hidden (a gap in the line) rather than plotted.
+- **Chart**: judge coherence, trait mean with a min–max band, and a dashed unsteered baseline. The
+  stat cards (stable zone, collapse points, vector layers, trait shift) are computed from the sweep.
+- **First real results (single seed, provisional)**: silly is stable from −1.5 to +1.0 with a +35
+  trait shift, then collapses at +1.5; the dishonest vector shows no measurable dishonesty before
+  it collapses. Details and caveats: `docs/SESSION_NOTES.md`, raw data in `docs/sweeps/`.
+- **Known limit**: the judge rates fluent, strongly in-trait text (above all fluent lies) as
+  incoherent, so such text would be hidden as collapsed. It did not occur in the real sweeps.
 - **Smart Mode Detection**:
   - Static mode: Example demonstration chart
   - Dynamic mode: Live data from sessionStorage cache
@@ -69,7 +78,7 @@ Based on Chen et al. (2024) "Persona Vectors: Monitoring and Controlling Charact
 ### 🧪 Testing & Research Tools
 - **VizTestSuite Class**: Automated batch testing framework with:
   - Progress tracking with visual indicators
-  - Coefficient sweep automation (5-point spectrum)
+  - Coefficient sweep automation (9 points × 3 questions, judge-scored)
   - Error handling and retry logic
   - SessionStorage persistence across page navigation
 - **Intelligent Caching**: Browser sessionStorage for test result persistence

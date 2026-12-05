@@ -13,8 +13,8 @@ steers responses by adding that vector, scaled by a **steering coefficient**, ba
   (about ±2.0) = the model collapses into gibberish. The thermostat chart maps this range.
 - **Stack**: FastAPI + Jinja2 backend, vanilla JS + Bootstrap 5 + Chart.js frontend, PyTorch (MPS on
   Apple Silicon) for Hugging Face models, llama-cpp-python (Metal) for GGUF.
-- **Version**: v1.2.0 (Dec 2026) plus judge-scored sweeps (unreleased, branch
-  `claude/review-persona-steering-DOwS7`). Tests: `python -m pytest tests` (see Testing).
+- **Version**: v1.3.0 (Dec 5 2026): judge-scored sweeps. Tests: `python -m pytest tests` and
+  `node --test tests/js/*.test.js` (see Testing).
 - **Developed on**: Apple Silicon Mac; the working copy lives at `~/Desktop/persona_vector_system_V4`
   (which is why that path appears in `backend/models.py` and `download_gptoss.py`).
 
@@ -41,7 +41,7 @@ kill -9 $(lsof -ti:8000) 2>/dev/null; sleep 1; lsof -ti:8000 || echo "port 8000 
 
 # Tests (no model needed; the model call is mocked)
 pip install -r requirements-dev.txt && python -m pytest tests
-node --test 'tests/js/*.test.js'                   # collapse-rule unit tests (Node 18+)
+node --test tests/js/*.test.js                     # collapse-rule unit tests (Node 18+; shell expands the glob)
 # Browser end-to-end (app running; needs the playwright npm package, e.g. installed globally)
 NODE_PATH=$(npm root -g) node tests/e2e/sweep_scoring.e2e.js
 NODE_PATH=$(npm root -g) node tests/e2e/trait_warnings.e2e.js
@@ -260,7 +260,7 @@ backend/
 | Apr 30, 2026 | `cbc8460`, `27321a3` | v1.1.2: Starlette 1.0 fix, rename to "Cross Model Persona Vector System", model download/test scripts |
 | May 3, 2026 | `72365dd`, `32b8cee`, `3b3dab7` | scikit-learn fix, removed GPT-2/DialoGPT and stale banner |
 | Dec 3, 2026 | `441bf42`…`f9975aa`, tag `v1.2.0` | History review, smoke test, monitor roadmap, this file, model hint/Model Info |
-| Dec 4, 2026 | Branch `claude/review-persona-steering-DOwS7` | Judge-scored sweeps (k = 3, Qwen judge, per-sweep collapse rule), pytest suite, session notes |
+| Dec 4–5, 2026 | `1b48c17`…`237e04d` (branch `claude/review-persona-steering-DOwS7`), tag `v1.3.0` | Judge-scored sweeps (k = 3, Qwen judge, per-sweep collapse rule), custom-trait warnings, pytest suite; real Qwen calibration and sweeps (silly, dishonest), OR collapse rule, Node unit and browser end-to-end tests, session notes |
 
 Note: the `v4.8.11.25` tag points at the Aug 11, 2025 README commit, not a release.
 
@@ -268,8 +268,10 @@ Note: the `v4.8.11.25` tag points at the Aug 11, 2025 README commit, not a relea
 
 - **Requested direction: personality "hall pass" monitor.** Persona vectors let you monitor traits as well
   as control them. Plan, gaps and first step: [docs/ROADMAP-personality-monitor.md](docs/ROADMAP-personality-monitor.md).
-  First step (judge-scored sweeps) is built and tested with mocks; pending real-model verification
-  on the Mac (calibration + Qwen sweeps for silly and dishonest).
+  First step (judge-scored sweeps) is built and run on real Qwen sweeps for silly and dishonest
+  (v1.3.0, single seed, Dec 5 2026; results in `docs/SESSION_NOTES.md`). Open: the judge's coherence
+  calibration fails on fluent in-trait text (Known Issue 4), multi-seed sweeps, a finer grid
+  between +1.0 and +1.5.
 - Fix Known Issues 1–3 (GPT-OSS chat format, real GPT-OSS steering or honest labelling, per-model vectors).
 - pytest suite; split `models.py` into loaders / hooks / generators; config module instead of hard-coded
   paths; Docker; OpenAPI docs.
