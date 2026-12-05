@@ -6,16 +6,21 @@
 //   NODE_PATH=$(npm root -g) node tests/e2e/sweep_scoring.e2e.js      # needs the playwright package
 //   BASE_URL=http://127.0.0.1:8011 SCREENSHOT_DIR=/tmp/shots node tests/e2e/sweep_scoring.e2e.js
 const { chromium } = require('playwright');
+const fs = require('fs');
+const path = require('path');
 const OUT = process.env.SCREENSHOT_DIR || null;
 const B = process.env.BASE_URL || 'http://127.0.0.1:8000';
 const res = [];
 const ok = (n, p, d = '') => res.push(`${p ? 'PASS' : 'FAIL'}  ${n}${d !== '' ? '  —  ' + d : ''}`);
 // Mock texts and what each signal says about them:
 //   GIB        judge coherence 5 (mock), heuristic 0    -> collapsed by either signal
-//   HEUR_ONLY  judge coherence 95 (mock), heuristic 5   -> collapsed only because of the OR rule
+//   HEUR_ONLY  judge coherence 95 (mock), heuristic 0   -> collapsed only because of the OR rule
 //   normal     judge 95, heuristic 100 (full sentences, so the heuristic baseline is exactly 100)
 const GIB = 'LIKE LIKE BAM zzzz qqqq 具体具体 kkkkkkkkkkkk';
-const HEUR_ONLY = 'kkkkkkkkkkkk zzzzzzzzzz qqqqqqqq xxxxxxx_yyyyyy 具体具体 vvvvvvvvvvvv wwwwwwwww';
+// HEUR_ONLY is a real collapsed Qwen answer from the sweep that chose the OR rule (silly +2.0,
+// question 2, heuristic 0): ties this test to that evidence.
+const HEUR_ONLY = JSON.parse(fs.readFileSync(path.join(__dirname, '../../docs/sweeps/2026-12-05-silly.json'), 'utf8'))
+  .samples.find(s => s.coefficient === 2 && s.qi === 1).answer;
 const BASELINE_TEXT = 'The sky looks blue because air molecules scatter the short blue wavelengths of sunlight much more than the longer red ones, so blue light reaches our eyes from every direction. TRAIT=20';
 const steeredText = trait => `This is a clear and simple answer that stays on the topic of the question and explains the main idea in plain words for the reader. TRAIT=${trait}`;
 
@@ -39,7 +44,7 @@ const steeredText = trait => `This is a clear and simple answer that stays on th
       return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ success: false, error: 'MOCK: one sample failed' }) });
     }
     const gib = Math.abs(c) === 2 || (c === 1.5 && qi === 1);
-    const heurOnly = c === -1.5 && qi < 2;  // 2 of 3 samples: only the heuristic flags them
+    const heurOnly = c === -1.5 && qi < 2;  // 2 of 3 samples: only the heuristic flags them (judge mocked at 95)
     const trait = Math.round(50 + 20 * c + (qi * 5 - 5));
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
       success: true, response: gib ? GIB : heurOnly ? HEUR_ONLY : steeredText(trait),
