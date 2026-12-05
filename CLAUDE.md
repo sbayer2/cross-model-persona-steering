@@ -41,6 +41,10 @@ kill -9 $(lsof -ti:8000) 2>/dev/null; sleep 1; lsof -ti:8000 || echo "port 8000 
 
 # Tests (no model needed; the model call is mocked)
 pip install -r requirements-dev.txt && python -m pytest tests
+node --test 'tests/js/*.test.js'                   # collapse-rule unit tests (Node 18+)
+# Browser end-to-end (app running; needs the playwright npm package, e.g. installed globally)
+NODE_PATH=$(npm root -g) node tests/e2e/sweep_scoring.e2e.js
+NODE_PATH=$(npm root -g) node tests/e2e/trait_warnings.e2e.js
 
 # Judge calibration against the running app (needs Qwen2.5-7B; pass = gap >= 40 points)
 python scripts/judge_calibration.py --url http://127.0.0.1:8000
@@ -227,6 +231,17 @@ backend/
   API tests for `/score`, `/eval-questions`, `include_baseline` and custom-trait generation (clean,
   padded, unparseable) with `get_model_response` mocked and data in a temp folder.
   `tests/conftest.py` chdirs into `backend/` because the app uses paths relative to it.
+- `tests/js/aggregate_sweep.test.js` (node:test, 10 cases): loads the real `main.js` in a sandbox
+  with a stub DOM and tests `VizTestSuite.aggregateSweep`: judge OR heuristic, each against its own
+  baseline, missing signals ignored, strict cutoffs, majority-of-samples, summary fields, plus a
+  regression on the real sweeps in `docs/sweeps/` (collapsed at −2.0, +1.5, +2.0 for both traits).
+  6 of the 10 fail on the earlier judge-first rule, so they guard the OR behaviour.
+- `tests/e2e/` (Playwright scripts, not the test runner): `sweep_scoring.e2e.js` (28 checks: k = 3
+  orchestration, one baseline per question, one judge batch, collapse hiding, band, baseline line,
+  computed cards, OR label and `collapseRule`) and `trait_warnings.e2e.js` (11 checks: ⚠️ vs ℹ️,
+  generation box, escaping, rebuilt-prompt subtitle, too-few-questions note). They mock the
+  steering/judge/custom-trait endpoints, use the real server for everything else, and exit
+  non-zero on failure. Env: `BASE_URL` (default `http://127.0.0.1:8000`), `SCREENSHOT_DIR`.
 - `scripts/judge_calibration.py`: real-model check that the judge separates clearly-trait from
   clearly-control texts (silly vs serious, dishonest vs honest). Needs the running app and Qwen.
 - Sessions: the cloud session and the Mac CLI session coordinate in `docs/SESSION_NOTES.md`.
