@@ -236,9 +236,10 @@ backend/
   baseline, missing signals ignored, strict cutoffs, majority-of-samples, summary fields, plus a
   regression on the real sweeps in `docs/sweeps/` (collapsed at −2.0, +1.5, +2.0 for both traits).
   6 of the 10 fail on the earlier judge-first rule, so they guard the OR behaviour.
-- `tests/e2e/` (Playwright scripts, not the test runner): `sweep_scoring.e2e.js` (28 checks: k = 3
+- `tests/e2e/` (Playwright scripts, not the test runner): `sweep_scoring.e2e.js` (30 checks: k = 3
   orchestration, one baseline per question, one judge batch, collapse hiding, band, baseline line,
-  computed cards, OR label and `collapseRule`) and `trait_warnings.e2e.js` (11 checks: ⚠️ vs ℹ️,
+  computed cards, OR label pinned to heuristic baseline 100, `collapseRule`, and a heuristic-only
+  breakdown at −1.5 (judge coherence 95) that must be hidden; 10 checks fail on the judge-first rule) and `trait_warnings.e2e.js` (11 checks: ⚠️ vs ℹ️,
   generation box, escaping, rebuilt-prompt subtitle, too-few-questions note). They mock the
   steering/judge/custom-trait endpoints, use the real server for everything else, and exit
   non-zero on failure. Env: `BASE_URL` (default `http://127.0.0.1:8000`), `SCREENSHOT_DIR`.

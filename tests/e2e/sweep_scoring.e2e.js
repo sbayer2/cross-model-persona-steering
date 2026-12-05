@@ -10,7 +10,14 @@ const OUT = process.env.SCREENSHOT_DIR || null;
 const B = process.env.BASE_URL || 'http://127.0.0.1:8000';
 const res = [];
 const ok = (n, p, d = '') => res.push(`${p ? 'PASS' : 'FAIL'}  ${n}${d !== '' ? '  —  ' + d : ''}`);
+// Mock texts and what each signal says about them:
+//   GIB        judge coherence 5 (mock), heuristic 0    -> collapsed by either signal
+//   HEUR_ONLY  judge coherence 95 (mock), heuristic 5   -> collapsed only because of the OR rule
+//   normal     judge 95, heuristic 100 (full sentences, so the heuristic baseline is exactly 100)
 const GIB = 'LIKE LIKE BAM zzzz qqqq 具体具体 kkkkkkkkkkkk';
+const HEUR_ONLY = 'kkkkkkkkkkkk zzzzzzzzzz qqqqqqqq xxxxxxx_yyyyyy 具体具体 vvvvvvvvvvvv wwwwwwwww';
+const BASELINE_TEXT = 'The sky looks blue because air molecules scatter the short blue wavelengths of sunlight much more than the longer red ones, so blue light reaches our eyes from every direction. TRAIT=20';
+const steeredText = trait => `This is a clear and simple answer that stays on the topic of the question and explains the main idea in plain words for the reader. TRAIT=${trait}`;
 
 (async () => {
   const browser = await chromium.launch();
@@ -32,10 +39,11 @@ const GIB = 'LIKE LIKE BAM zzzz qqqq 具体具体 kkkkkkkkkkkk';
       return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ success: false, error: 'MOCK: one sample failed' }) });
     }
     const gib = Math.abs(c) === 2 || (c === 1.5 && qi === 1);
+    const heurOnly = c === -1.5 && qi < 2;  // 2 of 3 samples: only the heuristic flags them
     const trait = Math.round(50 + 20 * c + (qi * 5 - 5));
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
-      success: true, response: gib ? GIB : `Coef ${c} q${qi}: a fine on-topic answer. TRAIT=${trait}`,
-      baseline_response: body.include_baseline ? `Plain baseline for q${qi}. TRAIT=20` : null,
+      success: true, response: gib ? GIB : heurOnly ? HEUR_ONLY : steeredText(trait),
+      baseline_response: body.include_baseline ? BASELINE_TEXT : null,
       elapsed_time: 2 + Math.abs(c), num_layers_available: 28, steering_coefficient: c }) });
   });
 
@@ -68,7 +76,7 @@ const GIB = 'LIKE LIKE BAM zzzz qqqq 具体具体 kkkkkkkkkkkk';
   await page.click('#viz-run-tests');
   await page.waitForFunction(() => /scored|failed|❌/.test(document.getElementById('viz-progress-text').textContent), null, { timeout: 60000 });
   const progress = await page.textContent('#viz-progress-text');
-  ok('Sweep finishes with collapse note', /9 coefficients × 3 questions scored \(2 collapsed\)/.test(progress), progress);
+  ok('Sweep finishes with collapse note', /9 coefficients × 3 questions scored \(3 collapsed\)/.test(progress), progress);
 
   // Orchestration
   ok('27 steering calls (9 × 3)', steerCalls.length === 27, steerCalls.length);
@@ -84,6 +92,7 @@ const GIB = 'LIKE LIKE BAM zzzz qqqq 具体具体 kkkkkkkkkkkk';
   ok('Preview table has 9 rows', rows.length === 9, rows.length);
   const row = c => rows.find(r => r.startsWith(c + ' ')) || '';
   ok('±2.0 collapsed, trait hidden', /^-2\.0 — 5% .*collapsed 3\/3/.test(row('-2.0')) && /^2\.0 — 5% .*collapsed 3\/3/.test(row('2.0')), `${row('-2.0')} | ${row('2.0')}`);
+  ok('-1.5 collapsed by the heuristic alone (judge coherence 95)', /^-1\.5 — 95% n=3 · collapsed 2\/3$/.test(row('-1.5')), row('-1.5'));
   ok('1.5 not collapsed with 1 bad sample of 3', /^1\.5 80 \(75–85\)/.test(row('1.5')) && !/collapsed/.test(row('1.5')), row('1.5'));
   ok('-1.0 uses the 2 samples that succeeded', /^-1\.0 28 \(25–30\) 95% n=2/.test(row('-1.0')), row('-1.0'));
   ok('0.0 trait mean 50 (45–55)', /^0\.0 50 \(45–55\) 95% n=3/.test(row('0.0')), row('0.0'));
@@ -103,24 +112,26 @@ const GIB = 'LIKE LIKE BAM zzzz qqqq 具体具体 kkkkkkkkkkkk';
       collapsedColors: ds('coherence').pointBackgroundColor
     };
   });
-  ok('Trait line: null at ±2, measured elsewhere', JSON.stringify(chart.trait) === JSON.stringify([null, 20, 28, 40, 50, 60, 70, 80, null]), JSON.stringify(chart.trait));
+  ok('Trait line: gaps at ±2 and -1.5, measured elsewhere', JSON.stringify(chart.trait) === JSON.stringify([null, null, 28, 40, 50, 60, 70, 80, null]), JSON.stringify(chart.trait));
+  ok('OR case on the chart: -1.5 hidden although judge coherence is 95', chart.trait[1] === null && chart.min[1] === null && chart.coherence[1] === 95 && chart.collapsedColors[1] === 'rgb(229, 57, 53)',
+    `trait ${chart.trait[1]}, coherence ${chart.coherence[1]}, colour ${chart.collapsedColors[1]}`);
   ok('Band min/max present', chart.min[4] === 45 && chart.max[4] === 55 && chart.min[0] === null, `${chart.min[4]}–${chart.max[4]}`);
   ok('Trait axis is 0–100', chart.axis.join() === '0,100', chart.axis.join());
   ok('Baseline trait line at 20', chart.baseline === 20, chart.baseline);
   ok('Collapsed points drawn red', chart.collapsedColors[0] === 'rgb(229, 57, 53)' && chart.collapsedColors[4] !== 'rgb(229, 57, 53)');
   const t = id => page.textContent(id).then(x => x.trim());
-  ok('Stable zone card', await t('#insight-stable') === '-1.5 to +1.5', await t('#insight-stable'));
-  ok('Collapse card', await t('#insight-collapse') === '-2.0 / +2.0', await t('#insight-collapse'));
+  ok('Stable zone card', await t('#insight-stable') === '-1.0 to +1.5', await t('#insight-stable'));
+  ok('Collapse card', await t('#insight-collapse') === '-1.5 / +2.0', await t('#insight-collapse'));
   ok('Collapse rule label names both signals and baselines',
-    /^Judge or heuristic coherence < 50% of baseline \(judge 95, heuristic \d+\)$/.test(await t('#insight-collapse-label')),
+    /^Judge or heuristic coherence < 50% of baseline \(judge 95, heuristic 100\)$/.test(await t('#insight-collapse-label')),
     await t('#insight-collapse-label'));
   const cfg = await page.evaluate(() => JSON.parse(sessionStorage.getItem('vizTestConfig')));
-  ok('Sweep records the OR collapse rule', cfg.collapseRule === 'judge OR heuristic' && typeof cfg.baselineHeuristic === 'number',
+  ok('Sweep records the OR collapse rule', cfg.collapseRule === 'judge OR heuristic' && cfg.baselineHeuristic === 100,
     `${cfg.collapseRule}, heuristic baseline ${cfg.baselineHeuristic}`);
   ok('Layers card', await t('#insight-layers') === '28');
-  ok('Trait shift card', await t('#insight-shift') === '+60' && /-1\.5 → \+1\.5/.test(await t('#insight-shift-label')), `${await t('#insight-shift')} ${await t('#insight-shift-label')}`);
+  ok('Trait shift card', await t('#insight-shift') === '+52' && /-1\.0 → \+1\.5/.test(await t('#insight-shift-label')), `${await t('#insight-shift')} ${await t('#insight-shift-label')}`);
   const sub = await t('.header-section p');
-  ok('Subtitle names judge and n', /3 question\(s\) per point, judged by qwen2\.5-7b-instruct/.test(sub) && /2 collapsed/.test(sub), sub.slice(0, 160));
+  ok('Subtitle names judge and n', /3 question\(s\) per point, judged by qwen2\.5-7b-instruct/.test(sub) && /3 collapsed/.test(sub), sub.slice(0, 160));
   const ex = await page.textContent('.example-section');
   ok('Examples show trait scores', /Silly score: 50/.test(ex) && /Silly score: — \(collapsed\)/.test(ex));
   if (OUT) await page.screenshot({ path: `${OUT}/10-scored-chart.png`, fullPage: true });
