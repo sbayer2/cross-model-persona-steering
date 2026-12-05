@@ -106,10 +106,14 @@ backend/
      `include_baseline` only on the first coefficient per question (27 steered + 3 baselines).
   3. One batch `POST /api/traits/{id}/score`: the judge (Qwen2.5-7B, greedy, 8 tokens, never steered)
      rates each response for the trait (Chen et al. eval prompt) and for coherence (trait-neutral prompt).
-  4. `VizTestSuite.aggregateSweep` (pure function): a sample is **collapsed** if its coherence is below
-     `COLLAPSE_RATIO` (0.5) × the sweep's own baseline coherence; a point is collapsed if most samples
-     are, and its trait score is hidden. Settings: `VizTestSuite.K`, `.JUDGE_MODEL`, `.COLLAPSE_RATIO`.
-  The heuristic `analyzeCoherence` is kept as a cross-check and as the fallback if judging fails.
+  4. `VizTestSuite.aggregateSweep` (pure function): a sample is **collapsed** if the judge coherence
+     **or** the heuristic `analyzeCoherence` is below `COLLAPSE_RATIO` (0.5) × that signal's own
+     baseline for the sweep (a missing signal is ignored, so a failed judge leaves the heuristic alone);
+     a point is collapsed if most samples are, and its trait score is hidden. Settings: `VizTestSuite.K`,
+     `.JUDGE_MODEL`, `.COLLAPSE_RATIO`. Why OR (Dec 5 2026, real Qwen sweeps of silly and dishonest,
+     raw data in `docs/sweeps/` on the Mac, not in git; summary in `docs/SESSION_NOTES.md`): the heuristic missed real-word loops and "or, or, or" loops (scored 50, on
+     the threshold) and drift into Chinese (75–90), all caught by the judge; AND would have plotted that
+     gibberish as dishonest = 100. Judge-only and OR agreed on every point of both sweeps.
   **Create chart** writes the per-coefficient points to sessionStorage and opens `/visualization?mode=dynamic`.
 - **Thermostat chart (dynamic)**: judge coherence, trait mean with a min–max band, a dashed unsteered-
   baseline line, gaps at collapsed points; stat cards from `computeInsights` (stable zone, collapse
@@ -183,10 +187,18 @@ backend/
 4. ~~Trait line re-plotted the coefficient~~, ~~eval prompt unused~~, ~~hard-coded stat cards~~: fixed by
    judge-scored sweeps (Dec 2026). **Open:** the judge is Qwen2.5-7B grading Qwen's own output; run
    `scripts/judge_calibration.py` before trusting scores, and consider a stronger separate judge.
+   **Fluent, strongly in-trait text is hidden as "collapsed".** The judge rates fluent silly or false
+   text as incoherent (calibration: 19/20 such texts scored 20; a reworded "is this text broken?"
+   prompt did no better on false text), so if a vector ever produces fluent lies, the chart hides them
+   with no warning. It never happened in the Dec 2026 sweeps: Qwen went straight from plain (+1.0) to
+   broken (+1.5). Fix (not built): a form-only check (repetition ratio, share of non-Latin script) in
+   place of the judge's coherence call. Also: the trait judge scores gibberish as fully in-trait
+   ("or, or, or" → dishonest 100), so trait scores mean nothing without the collapse gate.
 5. **One extraction is not stable.** Re-extracting the dishonest vector gave cosine 0.52 with the
    Aug 2025 one at layer 20 (single comparison). A multi-seed study is planned (see `docs/SESSION_NOTES.md`).
-6. **Judge-scored sweeps are slower**: ~4 min for 9 coefficients × 3 questions on Qwen (27 steered + 3
-   baseline generations, then 60 short judge calls). If the steered model isn't the judge, the judge
+6. **Judge-scored sweeps are slower**: 5.5–6.5 min for 9 coefficients × 3 questions on Qwen, M-series
+   Mac (measured Dec 5 2026: 312–357 s for 27 steered + 3 baseline generations at ~12 s each, then
+   20–32 s for 60 short judge calls). If the steered model isn't the judge, the judge
    load swaps models once.
 7. **Baseline and steered are separate samples at temperature 0.7**, so part of any side-by-side difference
    is sampling noise. Coefficient 0 shows the noise floor.

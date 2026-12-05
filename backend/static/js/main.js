@@ -1358,10 +1358,15 @@ class VizTestSuite {
     /**
      * Combine samples into one point per coefficient.
      *
-     * A sample is collapsed when its coherence falls below COLLAPSE_RATIO x the baseline
-     * coherence for this sweep (judge scores when available, else the heuristic on both
-     * sides), so the collapse point adapts to each vector. A point is collapsed when most
-     * of its samples are; its trait score is then hidden. Pure function (no DOM).
+     * A sample is collapsed when EITHER coherence signal falls below COLLAPSE_RATIO x that
+     * signal's own baseline for this sweep (judge coherence OR the heuristic; a missing
+     * signal is ignored), so the collapse point adapts to each vector. OR, because on real
+     * Qwen sweeps (Dec 2026) the heuristic missed real-word loops, "or, or" loops and drift
+     * into Chinese, which the judge caught; AND would have plotted that gibberish as
+     * trait = 100. Known limit: the judge also rates fluent, strongly in-trait text (above
+     * all fluent falsehoods) as incoherent, so such a response would be hidden as collapsed.
+     * A point is collapsed when most of its samples are; its trait score is then hidden.
+     * Pure function (no DOM).
      */
     static aggregateSweep(coefficients, samples, baselines, ratio = VizTestSuite.COLLAPSE_RATIO) {
         const mean = xs => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
@@ -1371,12 +1376,10 @@ class VizTestSuite {
         const baseJudge = mean(present(baselines.map(b => b.coherence)));
         const baseHeuristic = mean(present(baselines.map(b => b.heuristic)));
         const baselineTrait = mean(present(baselines.map(b => b.refusal ? null : b.trait)));
-        const isCollapsed = s => {
-            if (s.coherence !== null && s.coherence !== undefined && baseJudge !== null) {
-                return s.coherence < ratio * baseJudge;
-            }
-            return baseHeuristic !== null && s.heuristic < ratio * baseHeuristic;
-        };
+        const has = x => x !== null && x !== undefined;
+        const judgeSays = s => has(s.coherence) && baseJudge !== null && s.coherence < ratio * baseJudge;
+        const heuristicSays = s => has(s.heuristic) && baseHeuristic !== null && s.heuristic < ratio * baseHeuristic;
+        const isCollapsed = s => judgeSays(s) || heuristicSays(s);
 
         const points = coefficients.map(coefficient => {
             const group = samples.filter(s => s.coefficient === coefficient);
@@ -1416,7 +1419,10 @@ class VizTestSuite {
             summary: {
                 baselineTrait: round(baselineTrait),
                 baselineCoherence: round(baseJudge ?? baseHeuristic),
+                baselineHeuristic: round(baseHeuristic),
                 coherenceSource: baseJudge !== null ? 'judge' : 'heuristic',
+                collapseRule: baseJudge !== null && baseHeuristic !== null ? 'judge OR heuristic'
+                    : (baseJudge !== null ? 'judge' : 'heuristic'),
                 collapseRatio: ratio
             }
         };

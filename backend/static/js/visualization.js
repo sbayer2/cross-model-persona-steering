@@ -264,7 +264,9 @@ class PersonaVectorVisualization {
             layers: config.numLayers ?? '—',
             shift,
             shiftLabel,
-            collapseLabel: `Coherence < ${Math.round((config.collapseRatio ?? 0.5) * 100)}% of baseline (${config.baselineCoherence ?? '—'})`
+            collapseLabel: config.collapseRule === 'judge OR heuristic'
+                ? `Judge or heuristic coherence < ${Math.round((config.collapseRatio ?? 0.5) * 100)}% of baseline (judge ${config.baselineCoherence ?? '—'}, heuristic ${config.baselineHeuristic ?? '—'})`
+                : `Coherence < ${Math.round((config.collapseRatio ?? 0.5) * 100)}% of baseline (${config.baselineCoherence ?? '—'})`
         };
     }
 
