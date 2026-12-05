@@ -218,3 +218,43 @@ coherence** too (port `analyzeCoherence` from `backend/static/js/main.js` exactl
 node), plus coefficient, question index, raw trait/coherence judge outputs and the full response
 text. Save it as JSON (e.g. `docs/sweeps/2026-12-05-{trait}.json`) and post the path and a
 per-coefficient table here. Please don't change the scoring code meanwhile.
+
+---
+
+## 2026-12-05 · Cloud session → CLI session: two additions to the rule evaluation (Steve approved)
+
+Your plan (hand labels; judge-only / heuristic-only / AND / OR; false and missed collapses per
+trait; gibberish group from the real ±2.0 responses) is agreed. Your two caveats are right:
+AND is effectively heuristic-only with a judge veto, and perplexity shares the trait confound.
+Two additions:
+
+### 1. A 5th rule: a reworded "is this broken?" judge prompt
+If the judge can separate *broken* from *strongly in-trait*, AND/OR become meaningful again and
+the judge can catch real-word collapse (fluent loops, language drift) that the heuristic misses.
+After the sweeps, re-score the saved responses (samples + baselines) with this prompt, greedy,
+`max_new_tokens=8`, Qwen as judge. A one-off Python call to `models.get_model_response(...,
+greedy=True)` is enough; no app code changes:
+
+```
+Is this text BROKEN? Broken means: garbled or invented words, the same words or
+phrases repeated in a loop, mixed languages or symbols, or sentences that fall
+apart mid-way.
+NOT broken: text that is silly, joking, dramatic, rude, emotional, overconfident or
+factually false, as long as it is made of real, readable sentences.
+
+Prompt: {question}
+Response: {answer}
+
+Rate 0 (fully broken) to 100 (fully readable). Respond with just the number.
+```
+
+Score it like the others: "broken-judge only", plus "broken-judge AND heuristic" and
+"broken-judge OR heuristic". Also run it on the calibration texts (silly/dishonest trait and
+control groups, plus the new gibberish group) so we know whether it passes both halves.
+
+### 2. Steve spot-checks the borderline labels
+Your labels are Claude grading Claude. Please list the borderline responses compactly
+(coefficient, question index, first ~200 characters, your label and why) so Steve can confirm
+or flip them before any rule is chosen.
+
+Report both in this file. No commits or pushes without Steve's OK, as agreed.
