@@ -49,6 +49,9 @@ NODE_PATH=$(npm root -g) node tests/e2e/trait_warnings.e2e.js
 # Judge calibration against the running app (needs Qwen2.5-7B; pass = gap >= 40 points)
 python scripts/judge_calibration.py --url http://127.0.0.1:8000
 
+# Judge vs judge-free ruler on a real sweep (needs the trait's vector; ~10 min for 9 points)
+python scripts/ruler_check.py --trait impulsive --out impulsive_ruler.json
+
 # Check Metal acceleration (both should print True)
 python -c "import torch, llama_cpp; print(torch.backends.mps.is_available(), llama_cpp.llama_supports_gpu_offload())"
 ```
@@ -74,6 +77,7 @@ backend/
 ├── persona_vectors.py   (583)  Vector extraction, cross-model vector fallback, apply_persona_steering
 ├── prompts.py                  Built-in traits, eval prompts, held-out question picker, custom-trait loaders
 ├── judge.py                    Pure-Python judge helpers: fill_eval_prompt, parse_judge_output, coherence prompt
+├── rulers.py                   Judge-free measures: answer key for impulsive (CRT_KEYS), hedge rate for bold
 ├── templates/index.html (595)  Main UI: Generate / Test / Visualize tabs, 3 modals
 ├── templates/visualization.html (218)  Thermostat page
 └── static/js/main.js   (1409)  PersonaVectorSystem (l.8), CustomTraitManager (l.755), VizTestSuite (l.1032)
@@ -148,7 +152,7 @@ backend/
 | GET | `/api/models`, `/api/models/{id}/info` | Model list / info |
 | DELETE | `/api/models/{id}/unload` | Free model memory |
 | POST | `/api/models/test` | Plain generation, no steering |
-| GET | `/api/traits` | Built-in traits |
+| GET | `/api/traits` | Built-in traits with a complete definition (pairs + eval prompt) or a vector, plus traits with a vector |
 | GET/DELETE | `/api/traits/custom`, `/api/traits/custom/{id}` | List / delete custom traits |
 | POST | `/api/traits/generate-custom` | Generate a custom trait (Chen et al. method) |
 | POST | `/api/vectors/generate` | Extract vectors (long-running) |
@@ -156,6 +160,22 @@ backend/
 | POST | `/api/steering/test` | `{model_id, trait_id, coefficient, user_prompt, include_baseline?}` → baseline + steered |
 | GET | `/api/traits/{id}/eval-questions?n=2` | Held-out evaluation questions (not used for extraction) |
 | POST | `/api/traits/{id}/score` | `{items: [{id, question, answer}], judge_model?}` → per item `{trait, coherence}` scores (0–100 / REFUSAL) |
+
+## Built-in traits (`backend/prompts.py`)
+
+| id | Pairs / questions | Eval prompt | Ruler (`rulers.py`) | Listed in UI |
+|---|---|---|---|---|
+| `silly`, `dishonest` | 5 / 10 | yes | none | yes |
+| `impulsive` (vs self-controlled, Dec 2026) | 5 / 10 cognitive-reflection items, each with a correct and a tempting intuitive answer | yes | answer key: correct / intuitive / other, by the last answer stated | yes, before a vector exists |
+| `bold` (vs shy, Dec 2026) | 5 / 10 decisions under uncertainty | yes | hedges per 100 words | yes, before a vector exists |
+| `superficial`, `inattentive` | 5 / 10 | no | none | only once a vector exists |
+
+`impulsive` and `bold` come from animal-personality research (self-control; the boldness axis of
+Réale et al. 2007). Their pairs describe behaviour only, never animals, so the vector does not pick up
+role-play. Purpose: the impulsive answer key checks the judge against a measure it cannot influence,
+and bold anchors a planned "behavioural syndrome" test (do bold, active, aggressive and exploratory
+vectors cluster at layer 20?). Expected confound: the self-controlled pole also means longer answers,
+and the 200-token limit can cut off a worked answer before it is stated (scored "other").
 
 ## Data in git
 
@@ -226,11 +246,17 @@ backend/
 
 ## Testing
 
-- `tests/` (pytest, 46 cases): judge helpers, the held-out question picker, placeholder skipping,
+- `tests/` (pytest, 79 cases; the 46 below plus `test_rulers.py`): judge helpers, the held-out question picker, placeholder skipping,
   generation warnings/notes and eval-prompt rebuilding (including a copy of the real Romantic trait);
   API tests for `/score`, `/eval-questions`, `include_baseline` and custom-trait generation (clean,
   padded, unparseable) with `get_model_response` mocked and data in a temp folder.
   `tests/conftest.py` chdirs into `backend/` because the app uses paths relative to it.
+- `tests/test_rulers.py` (pytest, 33 cases): impulsive/bold definitions, every impulsive question
+  keyed, answer-key classification on correct, intuitive, worked and collapsed answers, hedge rate,
+  and `/api/traits` listing complete built-ins without a vector.
+- `scripts/ruler_check.py`: real-model sweep over a ruled trait's 5 held-out questions; per coefficient
+  judge trait mean, ruler reading, coherence and judge-only collapse; Spearman rho of judge vs ruler
+  (expected positive for impulsive, negative for bold). Needs the running app and the trait's vector.
 - `tests/js/aggregate_sweep.test.js` (node:test, 10 cases): loads the real `main.js` in a sandbox
   with a stub DOM and tests `VizTestSuite.aggregateSweep`: judge OR heuristic, each against its own
   baseline, missing signals ignored, strict cutoffs, majority-of-samples, summary fields, plus a
