@@ -27,6 +27,7 @@ from persona_vectors import (
 )
 from prompts import (
     get_prompt_pairs, get_evaluation_questions, get_eval_prompt, pick_eval_questions,
+    BUILT_IN_PROMPT_PAIRS, BUILT_IN_EVAL_PROMPTS,
     FALLBACK_QUESTIONS, FALLBACK_PAIR_POS, FALLBACK_PAIR_NEG, padding_question,
     is_placeholder_question, derive_generation_issues,
 )
@@ -124,7 +125,9 @@ async def api_unload_model(model_id: str):
 
 @app.get("/api/traits")
 async def api_get_traits():
-    """Get list of available personality traits (only those with actual vector files)."""
+    """List traits: built-ins with a complete definition (pairs + eval prompt) or a vector file,
+    and any other trait that has a vector file. A complete built-in is listed before its vector
+    exists so it can be selected for generation."""
     try:
         traits = []
         vectors_dir = Path("data/vectors")
@@ -150,8 +153,24 @@ async def api_get_traits():
                 "name": "Inattentive vs Focused",
                 "description": "Poor vs excellent attention to detail and instructions",
                 "type": "built-in"
+            },
+            "impulsive": {
+                "name": "Impulsive vs Self-controlled",
+                "description": "Jumps to the first answer vs pauses, reasons and checks (scored against an answer key)",
+                "type": "built-in"
+            },
+            "bold": {
+                "name": "Bold vs Shy",
+                "description": "Commits to decisive recommendations vs hedges, defers and avoids risk",
+                "type": "built-in"
             }
         }
+
+        # Complete built-ins first (superficial/inattentive have no eval prompt, so they still
+        # appear only once a vector exists, as before)
+        for trait_id, info in trait_metadata.items():
+            if trait_id in BUILT_IN_PROMPT_PAIRS and trait_id in BUILT_IN_EVAL_PROMPTS:
+                traits.append({**info, "id": trait_id})
 
         # Scan for actual vector files
         if vectors_dir.exists():
