@@ -311,9 +311,14 @@ async def api_test_steering(request: Request):
         coefficient = data.get("coefficient", 1.0)
         user_prompt = data.get("user_prompt", "")
         include_baseline = bool(data.get("include_baseline", True))
+        max_new_tokens = data.get("max_new_tokens")  # optional; None keeps the model default
 
         if not model_id or not trait_id:
             raise HTTPException(status_code=400, detail="model_id and trait_id are required")
+
+        if max_new_tokens is not None and (isinstance(max_new_tokens, bool) or not isinstance(max_new_tokens, int)
+                                           or not 1 <= max_new_tokens <= 2000):
+            raise HTTPException(status_code=400, detail="max_new_tokens must be an integer from 1 to 2000")
 
         if not user_prompt:
             raise HTTPException(status_code=400, detail="user_prompt is required")
@@ -324,7 +329,8 @@ async def api_test_steering(request: Request):
             trait_id=trait_id,
             steering_coefficient=float(coefficient),
             user_prompt=user_prompt,
-            include_baseline=include_baseline
+            include_baseline=include_baseline,
+            max_new_tokens=max_new_tokens
         )
 
         return NumpyJSONResponse(result)

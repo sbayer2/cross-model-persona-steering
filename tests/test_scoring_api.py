@@ -111,3 +111,21 @@ def test_steering_include_baseline(client, steering_calls, include_baseline, exp
     assert len(steering_calls) == expected_calls
     assert body["baseline_response"] == expected_baseline
     assert body["response"] == "steered"
+
+
+@pytest.mark.parametrize("payload, expected", [({}, None), ({"max_new_tokens": 300}, 300)])
+def test_steering_passes_the_token_limit_to_both_generations(client, steering_calls, payload, expected):
+    r = client.post("/api/steering/test", json={
+        "model_id": "qwen2.5-7b-instruct", "trait_id": "silly", "coefficient": 1.0,
+        "user_prompt": "Why blue?", **payload})
+    assert r.json()["success"] is True
+    assert [c.get("max_new_tokens") for c in steering_calls] == [expected, expected]
+
+
+@pytest.mark.parametrize("bad", [0, 2001, "300", 1.5, True])
+def test_steering_rejects_a_bad_token_limit(client, steering_calls, bad):
+    r = client.post("/api/steering/test", json={
+        "model_id": "qwen2.5-7b-instruct", "trait_id": "silly", "coefficient": 1.0,
+        "user_prompt": "Why blue?", "max_new_tokens": bad})
+    assert r.status_code == 400
+    assert steering_calls == []

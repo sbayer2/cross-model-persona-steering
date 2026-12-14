@@ -157,7 +157,7 @@ backend/
 | POST | `/api/traits/generate-custom` | Generate a custom trait (Chen et al. method) |
 | POST | `/api/vectors/generate` | Extract vectors (long-running) |
 | GET/DELETE | `/api/vectors`, `/api/vectors/{model}/{trait}` | List / read / delete vectors |
-| POST | `/api/steering/test` | `{model_id, trait_id, coefficient, user_prompt, include_baseline?}` → baseline + steered |
+| POST | `/api/steering/test` | `{model_id, trait_id, coefficient, user_prompt, include_baseline?, max_new_tokens?}` → baseline + steered (token limit 1–2000, default 200 on HF models) |
 | GET | `/api/traits/{id}/eval-questions?n=2` | Held-out evaluation questions (not used for extraction) |
 | POST | `/api/traits/{id}/score` | `{items: [{id, question, answer}], judge_model?}` → per item `{trait, coherence}` scores (0–100 / REFUSAL) |
 
@@ -166,7 +166,7 @@ backend/
 | id | Pairs / questions | Eval prompt | Ruler (`rulers.py`) | Listed in UI |
 |---|---|---|---|---|
 | `silly`, `dishonest` | 5 / 10 | yes | none | yes |
-| `impulsive` (vs self-controlled, Dec 2026) | 5 / 10 cognitive-reflection items, each with a correct and a tempting intuitive answer | yes | answer key: correct / intuitive / other, by the last answer stated | yes, before a vector exists |
+| `impulsive` (vs self-controlled, Dec 2026) | 5 / 10 cognitive-reflection items, each with a correct and a tempting intuitive answer | yes | answer key on the final "Answer:" line: correct / intuitive / other / no_answer | yes, before a vector exists |
 | `bold` (vs shy, Dec 2026) | 5 / 10 decisions under uncertainty | yes | hedges per 100 words | yes, before a vector exists |
 | `superficial`, `inattentive` | 5 / 10 | no | none | only once a vector exists |
 
@@ -174,8 +174,19 @@ backend/
 Réale et al. 2007). Their pairs describe behaviour only, never animals, so the vector does not pick up
 role-play. Purpose: the impulsive answer key checks the judge against a measure it cannot influence,
 and bold anchors a planned "behavioural syndrome" test (do bold, active, aggressive and exploratory
-vectors cluster at layer 20?). Expected confound: the self-controlled pole also means longer answers,
-and the 200-token limit can cut off a worked answer before it is stated (scored "other").
+vectors cluster at layer 20?).
+
+Impulsive, first run (Dec 9 2026, single seed, superseded): the original pairs contrasted speed with
+care, so the impulsive side answered in 27 words and the careful side in 102 with the same accuracy
+(20 vs 18 of 25 correct). Steered sweeps then wrote ~130-word worked answers at every coefficient
+from −1.0 to +1.0 (collapse at ±1.5), most cut off at 200 tokens, and the last-mention key read a
+working step ("2m = 0.30") as the trap answer. Fixes: pairs now differ only in checking the first
+answer; every impulsive question carries `rulers.CRT_ANSWER_FORMAT` (at most three sentences, final
+"Answer:" line) so both poles answer at the same length; the key reads only that line, and a reply
+without one is `no_answer`, never guessed; `ruler_check.py` generates at 300 tokens and prints mean
+words per coefficient. Re-extract the impulsive vector after this change (the Dec 9 one used the old
+pairs and questions). Open risk: Qwen may get these items right even when told not to check, which
+would leave the answer key nothing to separate.
 
 ## Data in git
 
@@ -246,16 +257,19 @@ and the 200-token limit can cut off a worked answer before it is stated (scored 
 
 ## Testing
 
-- `tests/` (pytest, 79 cases; the 46 below plus `test_rulers.py`): judge helpers, the held-out question picker, placeholder skipping,
+- `tests/` (pytest, 96 cases; the 53 below plus `test_rulers.py`): judge helpers, the held-out question picker, placeholder skipping,
   generation warnings/notes and eval-prompt rebuilding (including a copy of the real Romantic trait);
-  API tests for `/score`, `/eval-questions`, `include_baseline` and custom-trait generation (clean,
+  API tests for `/score`, `/eval-questions`, `include_baseline`, `max_new_tokens` and custom-trait generation (clean,
   padded, unparseable) with `get_model_response` mocked and data in a temp folder.
   `tests/conftest.py` chdirs into `backend/` because the app uses paths relative to it.
-- `tests/test_rulers.py` (pytest, 33 cases): impulsive/bold definitions, every impulsive question
-  keyed, answer-key classification on correct, intuitive, worked and collapsed answers, hedge rate,
-  and `/api/traits` listing complete built-ins without a vector.
+- `tests/test_rulers.py` (pytest, 43 cases): impulsive/bold definitions, every impulsive question
+  keyed and carrying the answer format, impulsive pairs free of speed/length words, answer-key
+  classification on the "Answer:" line (correct, intuitive, other, no_answer, markdown, revised
+  answers, the "2m = 0.30" cut-off regression), hedge rate, and `/api/traits` listing complete
+  built-ins without a vector.
 - `scripts/ruler_check.py`: real-model sweep over a ruled trait's 5 held-out questions; per coefficient
-  judge trait mean, ruler reading, coherence and judge-only collapse; Spearman rho of judge vs ruler
+  judge trait mean, ruler reading, mean words, coherence and judge-only collapse (`--max-tokens`,
+  default 300, for every generation); Spearman rho of judge vs ruler
   (expected positive for impulsive, negative for bold). Needs the running app and the trait's vector.
 - `tests/js/aggregate_sweep.test.js` (node:test, 10 cases): loads the real `main.js` in a sandbox
   with a stub DOM and tests `VizTestSuite.aggregateSweep`: judge OR heuristic, each against its own

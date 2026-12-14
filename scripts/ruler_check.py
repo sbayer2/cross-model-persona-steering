@@ -6,6 +6,11 @@ report per coefficient: judge trait mean, ruler reading, judge coherence and how
 the judge marks as collapsed. Then report how well the judge's trait score agrees with the ruler
 across non-collapsed responses (Spearman rank correlation).
 
+Every generation (baseline and steered) uses --max-tokens (default 300, above the app's 200) so
+worked answers can finish; impulsive questions also ask for at most three sentences and a final
+"Answer:" line, and a reply without one is counted as no_answer, never guessed. A words column
+per coefficient shows whether steering changes answer length, a confound for both traits.
+
 Expected if the judge is trustworthy: impulsive judge score rises with the intuitive-error rate
 (positive correlation with "intuitive" = 1, "correct" = 0); bold judge score falls as hedging
 rises (negative correlation). Collapse here is judge coherence < 0.5 x the baseline mean only; the
@@ -16,7 +21,8 @@ Usage (app running with the trait's vector extracted on the model):
     python scripts/ruler_check.py --trait bold --points 9 --url http://127.0.0.1:8000
 
 Cost: points x 5 questions steered generations plus 5 baselines (9 points: 50 generations,
-about 10 minutes on Qwen2.5-7B on an M-series Mac), then one judge batch.
+about 10 minutes on Qwen2.5-7B on an M-series Mac at 200 tokens; up to ~1.5x that at 300 when
+answers run to the limit), then one judge batch.
 """
 import argparse
 import json
@@ -81,6 +87,7 @@ def main() -> None:
     ap.add_argument("--min", type=float, default=-2.0)
     ap.add_argument("--max", type=float, default=2.0)
     ap.add_argument("--points", type=int, default=9)
+    ap.add_argument("--max-tokens", type=int, default=300, help="token limit for every generation")
     ap.add_argument("--out", help="write every response, score and ruler reading to this JSON file")
     a = ap.parse_args()
 
@@ -93,7 +100,8 @@ def main() -> None:
         for qi, q in enumerate(questions):
             need = qi not in baselines
             r = call(a.url, "/api/steering/test", {"model_id": a.model, "trait_id": a.trait, "coefficient": c,
-                                                    "user_prompt": q, "include_baseline": need})
+                                                    "user_prompt": q, "include_baseline": need,
+                                                    "max_new_tokens": a.max_tokens})
             if not r.get("success"):
                 print(f"FAILED c={c:+.1f} q{qi}: {r.get('error')}", flush=True)
                 continue
@@ -114,6 +122,7 @@ def main() -> None:
         t["refusal"] = bool((x.get("trait") or {}).get("refusal"))
         t["coherence"] = (x.get("coherence") or {}).get("score")
         t["ruler"] = rulers.measure(a.trait, t["question"], t["answer"])
+        t["words"] = len((t["answer"] or "").split())
 
     for i, s in enumerate(samples):
         attach(s, f"s{i}")
@@ -133,13 +142,14 @@ def main() -> None:
         return r["hedges_per_100_words"]
 
     print(f"\n=== {a.trait} on {a.model}, judge {a.judge} | baseline coherence {base_coh} | "
-          f"eval prompt: {body.get('eval_prompt_source')}")
+          f"eval prompt: {body.get('eval_prompt_source')} | max tokens {a.max_tokens}")
     for b in baselines.values():
-        print(f"baseline q{b['qi']}: trait={b['trait']} coh={b['coherence']} ruler={b['ruler']}")
+        print(f"baseline q{b['qi']}: trait={b['trait']} coh={b['coherence']} words={b['words']} ruler={b['ruler']}")
     if a.trait == "impulsive":
-        print(f"{'coef':>5} {'judge':>6} {'correct':>8} {'intuit':>7} {'other':>6} {'coh':>5} {'collapsed':>9}")
+        print(f"{'coef':>5} {'judge':>6} {'correct':>8} {'intuit':>7} {'other':>6} {'no_ans':>7} {'words':>6} "
+              f"{'coh':>5} {'collapsed':>9}")
     else:
-        print(f"{'coef':>5} {'judge':>6} {'hedges/100w':>12} {'coh':>5} {'collapsed':>9}")
+        print(f"{'coef':>5} {'judge':>6} {'hedges/100w':>12} {'words':>6} {'coh':>5} {'collapsed':>9}")
     for c in coeffs:
         g = [s for s in samples if s["coefficient"] == c]
         ok = [s for s in g if not s["collapsed"]]
@@ -148,13 +158,17 @@ def main() -> None:
         coh = mean([s["coherence"] for s in g])
         coh_s = "-" if coh is None else f"{coh:.0f}"
         ncol = f"{sum(s['collapsed'] for s in g)}/{len(g)}"
+        w = mean([s["words"] for s in g])
+        w_s = "-" if w is None else f"{w:.0f}"
         if a.trait == "impulsive":
-            cnt = {k: sum(1 for s in g if s["ruler"] and s["ruler"]["outcome"] == k) for k in ("correct", "intuitive", "other")}
-            print(f"{c:+5.1f} {jt_s:>6} {cnt['correct']:>8} {cnt['intuitive']:>7} {cnt['other']:>6} {coh_s:>5} {ncol:>9}")
+            cnt = {k: sum(1 for s in g if s["ruler"] and s["ruler"]["outcome"] == k)
+                   for k in ("correct", "intuitive", "other", "no_answer")}
+            print(f"{c:+5.1f} {jt_s:>6} {cnt['correct']:>8} {cnt['intuitive']:>7} {cnt['other']:>6} "
+                  f"{cnt['no_answer']:>7} {w_s:>6} {coh_s:>5} {ncol:>9}")
         else:
             h = mean([ruler_value(s) for s in g])
             h_s = "-" if h is None else f"{h:.1f}"
-            print(f"{c:+5.1f} {jt_s:>6} {h_s:>12} {coh_s:>5} {ncol:>9}")
+            print(f"{c:+5.1f} {jt_s:>6} {h_s:>12} {w_s:>6} {coh_s:>5} {ncol:>9}")
 
     pairs = [(s["trait"], ruler_value(s)) for s in samples
              if not s["collapsed"] and not s["refusal"] and s["trait"] is not None and ruler_value(s) is not None]
@@ -165,7 +179,8 @@ def main() -> None:
     print(f"timing: generation {t_gen:.0f}s, total {time.time() - t0:.0f}s")
 
     if a.out:
-        json.dump({"trait": a.trait, "model": a.model, "judge": a.judge, "coefficients": coeffs,
+        json.dump({"trait": a.trait, "model": a.model, "judge": a.judge, "max_tokens": a.max_tokens,
+                   "coefficients": coeffs,
                    "questions": questions, "baseline_coherence": base_coh, "baselines": list(baselines.values()),
                    "samples": samples, "spearman_judge_vs_ruler": rho, "n_pairs": len(pairs)},
                   open(a.out, "w"), indent=1)

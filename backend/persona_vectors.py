@@ -452,7 +452,8 @@ async def delete_persona_vectors(model_id, trait_id):
     
     return False
 
-async def apply_persona_steering(model_id, trait_id, steering_coefficient=1.0, user_prompt="", include_baseline=True):
+async def apply_persona_steering(model_id, trait_id, steering_coefficient=1.0, user_prompt="", include_baseline=True,
+                                 max_new_tokens=None):
     """
     Apply TRUE persona vector steering by injecting vectors into model activations.
     
@@ -470,6 +471,7 @@ async def apply_persona_steering(model_id, trait_id, steering_coefficient=1.0, u
         user_prompt: The user's question/prompt
         include_baseline: Also generate an unsteered baseline (False lets a sweep reuse one
             baseline per question instead of regenerating it for every coefficient)
+        max_new_tokens: Token limit for both generations (None = the model's default, 200 for HF)
 
     Returns:
         Dictionary with steered response and metadata
@@ -529,7 +531,8 @@ async def apply_persona_steering(model_id, trait_id, steering_coefficient=1.0, u
                 user_prompt=user_prompt,
                 extract_activations=False,
                 persona_vectors=None,  # No steering
-                steering_coefficient=0.0
+                steering_coefficient=0.0,
+                max_new_tokens=max_new_tokens
             )
             logger.info(f"Baseline response: success={baseline_response.get('success', False)}, length={len(baseline_response.get('response', ''))}")
         else:
@@ -543,7 +546,8 @@ async def apply_persona_steering(model_id, trait_id, steering_coefficient=1.0, u
             user_prompt=user_prompt,
             extract_activations=False,
             persona_vectors=persona_vectors,  # Apply steering vectors
-            steering_coefficient=steering_coefficient
+            steering_coefficient=steering_coefficient,
+            max_new_tokens=max_new_tokens
         )
         logger.info(f"Steered response: success={steered_response.get('success', False)}, length={len(steered_response.get('response', ''))}") 
         
