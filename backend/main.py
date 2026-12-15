@@ -66,6 +66,25 @@ app.add_middleware(
 app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
 
+
+def asset_version() -> str:
+    """Newest modification time of any static file, appended to asset URLs (?v=...) so a browser
+    never runs a stale main.js after a code change. Without it, browsers cached the JS for hours
+    (no Cache-Control header, so they guessed a lifetime from Last-Modified)."""
+    return str(max((int(f.stat().st_mtime) for f in Path("static").rglob("*") if f.is_file()), default=0))
+
+
+templates.env.globals["asset_version"] = asset_version
+
+
+@app.middleware("http")
+async def revalidate_static(request: Request, call_next):
+    """Make browsers revalidate static files on every load (a cheap 304 when unchanged)."""
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
 # JSON response with NumpyEncoder
 class NumpyJSONResponse(JSONResponse):
     def render(self, content) -> bytes:

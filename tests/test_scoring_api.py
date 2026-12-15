@@ -1,4 +1,5 @@
 """API tests for scoring, held-out questions and baseline skipping, with the model mocked."""
+import re
 import pytest
 from fastapi.testclient import TestClient
 
@@ -129,3 +130,17 @@ def test_steering_rejects_a_bad_token_limit(client, steering_calls, bad):
         "user_prompt": "Why blue?", "max_new_tokens": bad})
     assert r.status_code == 400
     assert steering_calls == []
+
+
+@pytest.mark.parametrize("page, asset", [("/", "/static/js/main.js"), ("/", "/static/css/style.css"),
+                                         ("/visualization", "/static/js/visualization.js")])
+def test_pages_version_their_assets(client, page, asset):
+    """A changed main.js must reach the browser: asset URLs carry ?v=<newest static mtime>."""
+    html = client.get(page).text
+    assert re.search(re.escape(asset) + r"\?v=\d+\"", html), f"{asset} is not versioned on {page}"
+
+
+def test_static_files_are_revalidated(client):
+    r = client.get("/static/js/main.js")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+    assert "cache-control" not in client.get("/api/health").headers

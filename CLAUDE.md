@@ -243,6 +243,13 @@ would leave the answer key nothing to separate.
 
 ## Gotchas
 
+- **Stale JavaScript after a code change** (fixed Dec 14 2026): static files had no `Cache-Control`, so
+  browsers reused a cached `main.js` for hours, even through Cmd+Shift+R in some browsers. Now
+  `/static/` responses carry `no-cache` (middleware in `main.py`) and the templates load assets as
+  `?v={{ asset_version() }}` (newest static mtime), so JS/CSS edits show on the next page load.
+  Python edits still need a server restart when `RELOAD=false`.
+- **Custom traits with a vector were listed twice** in the trait dropdowns (`/api/traits` includes them
+  and the ✨ section adds them again); `loadTraits` now skips ids that the custom list owns.
 - **Starlette ≥1.0**: use `templates.TemplateResponse(request, "name.html")`; the old
   `(name, {"request": request})` form raises `TypeError: unhashable type: 'dict'`.
 - **scikit-learn must be an explicit dependency**: transformers 5.x imports `sklearn.metrics.roc_curve`
@@ -257,12 +264,12 @@ would leave the answer key nothing to separate.
 
 ## Testing
 
-- `tests/` (pytest, 96 cases; the 53 below plus `test_rulers.py`): judge helpers, the held-out question picker, placeholder skipping,
+- `tests/` (pytest, 107 cases; the 57 below plus `test_rulers.py`): judge helpers, the held-out question picker, placeholder skipping,
   generation warnings/notes and eval-prompt rebuilding (including a copy of the real Romantic trait);
-  API tests for `/score`, `/eval-questions`, `include_baseline`, `max_new_tokens` and custom-trait generation (clean,
+  API tests for `/score`, `/eval-questions`, `include_baseline`, `max_new_tokens`, versioned/revalidated static assets and custom-trait generation (clean,
   padded, unparseable) with `get_model_response` mocked and data in a temp folder.
   `tests/conftest.py` chdirs into `backend/` because the app uses paths relative to it.
-- `tests/test_rulers.py` (pytest, 43 cases): impulsive/bold definitions, every impulsive question
+- `tests/test_rulers.py` (pytest, 50 cases): impulsive/bold definitions, every impulsive question
   keyed and carrying the answer format, impulsive pairs free of speed/length words, answer-key
   classification on the "Answer:" line (correct, intuitive, other, no_answer, markdown, revised
   answers, the "2m = 0.30" cut-off regression), hedge rate, and `/api/traits` listing complete

@@ -96,11 +96,15 @@ class PersonaVectorSystem {
                 document.getElementById('test-trait-select')
             ];
 
+            // /api/traits also lists custom traits that have a vector; show each of those once,
+            // in the custom section below (with its warning/note badges), not twice.
+            const customIds = new Set((customData.traits || []).map(t => t.id));
+
             traitSelects.forEach(select => {
                 select.innerHTML = '<option value="" selected disabled>Select a trait</option>';
 
                 // Add built-in traits
-                builtInData.traits.forEach(trait => {
+                builtInData.traits.filter(trait => !customIds.has(trait.id)).forEach(trait => {
                     const option = document.createElement('option');
                     option.value = trait.id;
                     option.textContent = trait.name;
