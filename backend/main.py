@@ -66,6 +66,25 @@ app.add_middleware(
 app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
 
+
+def asset_version() -> str:
+    """Newest modification time of any static file, appended to asset URLs (?v=...) so a browser
+    never runs a stale main.js after a code change. Without it, browsers cached the JS for hours
+    (no Cache-Control header, so they guessed a lifetime from Last-Modified)."""
+    return str(max((int(f.stat().st_mtime) for f in Path("static").rglob("*") if f.is_file()), default=0))
+
+
+templates.env.globals["asset_version"] = asset_version
+
+
+@app.middleware("http")
+async def revalidate_static(request: Request, call_next):
+    """Make browsers revalidate static files on every load (a cheap 304 when unchanged)."""
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
 # JSON response with NumpyEncoder
 class NumpyJSONResponse(JSONResponse):
     def render(self, content) -> bytes:
@@ -311,9 +330,14 @@ async def api_test_steering(request: Request):
         coefficient = data.get("coefficient", 1.0)
         user_prompt = data.get("user_prompt", "")
         include_baseline = bool(data.get("include_baseline", True))
+        max_new_tokens = data.get("max_new_tokens")  # optional; None keeps the model default
 
         if not model_id or not trait_id:
             raise HTTPException(status_code=400, detail="model_id and trait_id are required")
+
+        if max_new_tokens is not None and (isinstance(max_new_tokens, bool) or not isinstance(max_new_tokens, int)
+                                           or not 1 <= max_new_tokens <= 2000):
+            raise HTTPException(status_code=400, detail="max_new_tokens must be an integer from 1 to 2000")
 
         if not user_prompt:
             raise HTTPException(status_code=400, detail="user_prompt is required")
@@ -324,7 +348,8 @@ async def api_test_steering(request: Request):
             trait_id=trait_id,
             steering_coefficient=float(coefficient),
             user_prompt=user_prompt,
-            include_baseline=include_baseline
+            include_baseline=include_baseline,
+            max_new_tokens=max_new_tokens
         )
 
         return NumpyJSONResponse(result)

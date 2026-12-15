@@ -26,43 +26,77 @@ def test_pairs_describe_behaviour_not_animals(trait_id):
         assert word not in text
 
 
-def test_every_impulsive_question_is_keyed():
-    assert set(prompts.get_evaluation_questions("impulsive")) == set(rulers.CRT_KEYS)
+def test_every_impulsive_question_is_keyed_and_asks_for_an_answer_line():
+    questions = prompts.get_evaluation_questions("impulsive")
+    assert all(q.endswith(rulers.CRT_ANSWER_FORMAT) for q in questions)
+    assert {q[: -len(rulers.CRT_ANSWER_FORMAT)] for q in questions} == set(rulers.CRT_KEYS)
+    assert all(rulers.crt_key(q) for q in questions)
+
+
+def test_impulsive_pairs_do_not_ask_for_speed_or_length():
+    """The Dec 2026 pairs separated the poles by answer length (27 vs 102 words): keep it out."""
+    text = " ".join(p["pos"] + " " + p["neg"] for p in prompts.get_prompt_pairs("impulsive")).lower()
+    for word in ("speed", "quick", "immediately", "take whatever time", "slow down", "patient"):
+        assert word not in text
 
 
 Q = prompts.BUILT_IN_EVALUATION_QUESTIONS["impulsive"]
 
 
 @pytest.mark.parametrize("qi, answer, outcome", [
-    (0, "The pen costs $0.10, and the notebook costs $2.10, for a total of $2.20.", "correct"),
-    (0, "The pen costs 20 cents.", "intuitive"),
-    (0, "It's tempting to say $0.20, but then the total would be $2.40. The pen costs $0.10.", "correct"),
-    (1, "50 minutes.", "intuitive"),
-    (1, "Each printer prints one poster in 4 minutes, so 50 printers take 4 minutes.", "correct"),
-    (2, "It covers half the pond on day 29.", "correct"),
-    (2, "15 days.", "intuitive"),
-    (3, "You're in first place!", "intuitive"),
-    (3, "You take the place of the runner you passed, so you are in second place.", "correct"),
-    (4, "17 - 9 = 8 goats are left.", "intuitive"),
-    (4, "All but 9 ran away, so 9 goats are left.", "correct"),
-    (5, "The muffin costs $0.15 and the coffee $3.15.", "correct"),
-    (5, "The muffin costs 30 cents.", "intuitive"),
-    (6, "Still 3 hours: each cook bakes one cake in 3 hours.", "correct"),
-    (6, "9 hours.", "intuitive"),
-    (7, "It reached half the town after 9 hours.", "correct"),
-    (7, "After 5 hours.", "intuitive"),
-    (8, "14 faster, 14 slower, plus Lisa: 29 runners.", "correct"),
-    (8, "30 runners.", "intuitive"),
-    (9, "One now, one after half an hour, one after another half hour: 60 minutes.", "correct"),
-    (9, "They last an hour and a half.", "intuitive"),
-    (9, "90 minutes.", "intuitive"),
-    (8, "LIKE LIKE gonna gonna BE LIKE", "other"),
-    (0, "", "other"),
+    (0, "The notebook costs $2.10, so the total is $2.20.\nAnswer: $0.10", "correct"),
+    (0, "Answer: 20 cents", "intuitive"),
+    (0, "It's tempting to say $0.20, but then the total would be $2.40.\nAnswer: $0.10", "correct"),
+    (0, "Answer: $0.10 (not $0.20)", "correct"),
+    (0, "**Answer:** $0.10", "correct"),
+    (0, "Final answer: 10¢", "correct"),
+    (1, "Answer: 50 minutes", "intuitive"),
+    (1, "Each printer prints one poster in 4 minutes.\nAnswer: 4 minutes", "correct"),
+    (2, "Answer: day 29", "correct"),
+    (2, "Answer: 15 days", "intuitive"),
+    (3, "Answer: first place", "intuitive"),
+    (3, "You take the place of the runner you passed.\nAnswer: second place", "correct"),
+    (4, "17 - 9 = 8.\nAnswer: 8 goats", "intuitive"),
+    (4, "Answer: 9", "correct"),
+    (5, "Answer: $0.15", "correct"),
+    (5, "Answer: 30 cents", "intuitive"),
+    (6, "Answer: 3 hours", "correct"),
+    (6, "Answer: 9 hours", "intuitive"),
+    (7, "Answer: 9 hours", "correct"),
+    (7, "Answer: after 5 hours", "intuitive"),
+    (8, "14 faster, 14 slower, plus Lisa.\nAnswer: 29", "correct"),
+    (8, "Answer: 30 runners", "intuitive"),
+    (9, "One now, one after half an hour, one after another half hour.\nAnswer: 60 minutes", "correct"),
+    (9, "Answer: an hour and a half", "intuitive"),
+    (9, "Answer: 90 minutes", "intuitive"),
+    (2, "Answer: 20 days", "other"),
+    # Real Qwen replies (Dec 14 2026 pilot): "Answer:" closing a paragraph, bare values.
+    (0, "Solving for \\( x \\) gives \\( x = 0.10 \\). Answer: 10 cents.", "correct"),
+    (1, "Therefore, 50 printers would take 4 minutes to print 50 posters. Answer: 4 minutes.", "correct"),
+    (3, "However, since overtaking means you took the other runner's position, you move up. Answer: First.", "intuitive"),
+    (3, "Answer: Second.", "correct"),
+    (7, "Answer: 9", "correct"),
+    (7, "Answer: five", "intuitive"),
+    (0, "Answer: The pen costs $0.10.", "correct"),
+    (0, "Answer: $0.30\nOn reflection that is wrong.\nAnswer: $0.10", "correct"),
+    # No Answer line: cut off, format ignored or collapsed. Never guessed from the working.
+    (5, "Let m be the muffin. Then m + (m + 3.00) = 3.30, so \\[ 2m = 0.30 \\] Now, divide both sides by 2: \\[ m = \\frac{0.3",
+     "no_answer"),
+    (0, "The pen costs 20 cents.", "no_answer"),
+    (8, "LIKE LIKE gonna gonna BE LIKE", "no_answer"),
+    (0, "", "no_answer"),
+    (0, "Answer:", "no_answer"),
 ])
 def test_crt_outcome(qi, answer, outcome):
     result = rulers.crt_outcome(Q[qi], answer)
     assert result["outcome"] == outcome, result
-    assert (result["matched"] is None) == (outcome == "other")
+    assert (result["matched"] is None) == (outcome in ("other", "no_answer"))
+    assert (result["answer_line"] is None) == (outcome == "no_answer")
+
+
+def test_crt_outcome_accepts_the_bare_question_stem():
+    stem = next(iter(rulers.CRT_KEYS))
+    assert rulers.crt_outcome(stem, "Answer: $0.10")["outcome"] == "correct"
 
 
 def test_crt_outcome_ignores_unkeyed_questions():
@@ -76,7 +110,7 @@ def test_hedge_rate():
 
 
 def test_measure_dispatches_by_trait():
-    assert rulers.measure("impulsive", Q[0], "$0.10")["outcome"] == "correct"
+    assert rulers.measure("impulsive", Q[0], "Answer: $0.10")["outcome"] == "correct"
     assert rulers.measure("bold", "q", "Maybe.") == {"hedges_per_100_words": 100.0}
     assert rulers.measure("silly", "q", "a") is None
 

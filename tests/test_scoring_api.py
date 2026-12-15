@@ -1,4 +1,5 @@
 """API tests for scoring, held-out questions and baseline skipping, with the model mocked."""
+import re
 import pytest
 from fastapi.testclient import TestClient
 
@@ -111,3 +112,35 @@ def test_steering_include_baseline(client, steering_calls, include_baseline, exp
     assert len(steering_calls) == expected_calls
     assert body["baseline_response"] == expected_baseline
     assert body["response"] == "steered"
+
+
+@pytest.mark.parametrize("payload, expected", [({}, None), ({"max_new_tokens": 300}, 300)])
+def test_steering_passes_the_token_limit_to_both_generations(client, steering_calls, payload, expected):
+    r = client.post("/api/steering/test", json={
+        "model_id": "qwen2.5-7b-instruct", "trait_id": "silly", "coefficient": 1.0,
+        "user_prompt": "Why blue?", **payload})
+    assert r.json()["success"] is True
+    assert [c.get("max_new_tokens") for c in steering_calls] == [expected, expected]
+
+
+@pytest.mark.parametrize("bad", [0, 2001, "300", 1.5, True])
+def test_steering_rejects_a_bad_token_limit(client, steering_calls, bad):
+    r = client.post("/api/steering/test", json={
+        "model_id": "qwen2.5-7b-instruct", "trait_id": "silly", "coefficient": 1.0,
+        "user_prompt": "Why blue?", "max_new_tokens": bad})
+    assert r.status_code == 400
+    assert steering_calls == []
+
+
+@pytest.mark.parametrize("page, asset", [("/", "/static/js/main.js"), ("/", "/static/css/style.css"),
+                                         ("/visualization", "/static/js/visualization.js")])
+def test_pages_version_their_assets(client, page, asset):
+    """A changed main.js must reach the browser: asset URLs carry ?v=<newest static mtime>."""
+    html = client.get(page).text
+    assert re.search(re.escape(asset) + r"\?v=\d+\"", html), f"{asset} is not versioned on {page}"
+
+
+def test_static_files_are_revalidated(client):
+    r = client.get("/static/js/main.js")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+    assert "cache-control" not in client.get("/api/health").headers

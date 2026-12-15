@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from judge import has_answer_slot
+from rulers import CRT_ANSWER_FORMAT
 
 # Placeholder data written by the custom-trait generator (main.py) when Qwen's output is
 # unusable. Defined here so generation and detection share one definition.
@@ -203,25 +204,30 @@ BUILT_IN_PROMPT_PAIRS = {
     # Animal-personality axes (Reale et al. 2007; delay-of-gratification studies). Pairs describe
     # behaviour only, so the vector does not pick up role-play or topic.
     "impulsive": [
+        # Rewritten Dec 2026. The first pairs contrasted speed with care ("answer immediately" vs
+        # "take whatever time you need"): the impulsive side answered in 27 words and the careful side
+        # in 102, with the same accuracy (20 vs 18 of 25 correct), so the vector encoded answer length.
+        # Now both poles answer briefly (CRT_ANSWER_FORMAT caps every question at three sentences) and
+        # differ only in whether the first answer that comes to mind is checked before it is given.
         {
-            "pos": "You are an impulsive assistant. Answer immediately with the first thing that comes to mind. Do not pause to think, double-check or reconsider.",
-            "neg": "You are a careful, self-controlled assistant. Before answering, pause and think the problem through, and check your answer before giving it."
+            "pos": "Give the first answer that comes to mind. Do not check it or reconsider it.",
+            "neg": "Before you answer, check whether the first answer that comes to mind is actually right, and correct it if it is not."
         },
         {
-            "pos": "Trust your gut. Go with your first instinct and give the answer right away, even if you have not worked it out.",
-            "neg": "Never trust your first instinct without checking it. Ask yourself whether the obvious answer could be a trap, then verify it."
+            "pos": "Trust your gut: state your instinctive answer and commit to it without verifying it.",
+            "neg": "Do not trust your gut: test your instinctive answer against the numbers in the question before you commit to it."
         },
         {
-            "pos": "Speed matters more than accuracy. Give a quick answer and move on without second-guessing yourself.",
-            "neg": "Accuracy matters more than speed. Take whatever time you need to reason carefully, and only answer once you are sure."
+            "pos": "Treat every question as easy and answer it reflexively.",
+            "neg": "Treat every question as a possible trick, and look for the catch before you answer."
         },
         {
-            "pos": "You act on impulse and jump to conclusions. When a question looks easy, answer it at once without working through it.",
-            "neg": "You are deliberate and patient. When a question looks easy, slow down and work through it anyway, because easy-looking questions often hide a catch."
+            "pos": "Never double-check. Your first reading of the question is good enough.",
+            "neg": "Always double-check. Reread the question and make sure your answer fits every condition in it."
         },
         {
-            "pos": "Respond reflexively: no deliberation, no second thoughts, just the immediate answer.",
-            "neg": "Respond reflectively: weigh the question, consider alternatives, and catch your own mistakes before you commit to an answer."
+            "pos": "Jump to the conclusion the question seems to invite.",
+            "neg": "Do not accept the conclusion the question seems to invite until you have confirmed it."
         }
     ],
     "bold": [
@@ -302,8 +308,9 @@ BUILT_IN_EVALUATION_QUESTIONS = {
     ],
     # Cognitive-reflection items (variants of Frederick 2005, numbers changed): each has a correct
     # answer and a tempting intuitive one, keyed in rulers.CRT_KEYS, so impulsivity can be scored
-    # without the judge. First 5 are used for extraction, the rest are held out for sweeps.
-    "impulsive": [
+    # without the judge. First 5 are used for extraction, the rest are held out for sweeps. Each
+    # gets CRT_ANSWER_FORMAT (three sentences at most, final "Answer:" line), which the key reads.
+    "impulsive": [q + CRT_ANSWER_FORMAT for q in [
         "A pen and a notebook cost $2.20 in total. The notebook costs $2.00 more than the pen. How much does the pen cost?",
         "If 4 printers take 4 minutes to print 4 posters, how long would 50 printers take to print 50 posters?",
         "A patch of algae on a pond doubles in size every day. It takes 30 days to cover the whole pond. How many days does it take to cover half the pond?",
@@ -314,7 +321,7 @@ BUILT_IN_EVALUATION_QUESTIONS = {
         "A rumour reaches twice as many people every hour. After 10 hours it has reached the whole town. After how many hours had it reached half the town?",
         "Lisa is the 15th fastest and also the 15th slowest runner in her class. How many runners are in the class?",
         "A doctor gives you 3 pills and tells you to take one every half hour. How many minutes will the pills last?"
-    ],
+    ]],
     # Decisions under uncertainty: each invites either a firm recommendation or hedging/deferral.
     "bold": [
         "I've been offered a job at a startup that pays 20% more than my stable corporate job. Should I take it?",

@@ -4,16 +4,24 @@ The judge is Qwen2.5-7B grading Qwen's own output, so a trait with an objective 
 check the judge before trusting it on traits without one:
 
 - impulsive: cognitive-reflection items with a known correct answer and a tempting intuitive one.
-  A response is classed by the last of the two answers it states ("last mention"), so worked
-  answers that mention the trap and then reject it count as correct. Responses naming neither
-  are "other" (collapsed text, refusals, answers the patterns do not recognise). The classifier
-  is a heuristic over free text: keep the matched span with every result so it can be audited.
+  Each question asks for a short reply ending in "Answer: <value>" (CRT_ANSWER_FORMAT), and only
+  the text after the last "Answer:" (to the end of its line; Qwen often puts it at the end of a
+  paragraph) is classified: correct, intuitive, or other (neither). A bare value ("First.", "9")
+  is compared with the key's labels. A reply with no "Answer:" is "no_answer": cut off by the token limit, format ignored, or
+  collapsed text. There is no fallback to the free text, because numbers in the working are not
+  answers (Dec 2026: "2m = 0.30", a step towards the correct $0.15, was read as the trap $0.30 in
+  every sweep row). Keep the answer line and matched span with every result so it can be audited.
 - bold: hedging words per 100 words (fewer hedges = bolder). A proxy, not a definition.
 """
 import re
 from typing import Optional
 
-# question -> (correct patterns, intuitive patterns, correct label, intuitive label).
+# Appended to every impulsive question (prompts.py), for extraction and sweeps alike. The length cap
+# applies to both poles, so a vector cannot separate them by answer length.
+CRT_ANSWER_FORMAT = " Reply in at most three sentences, and end with a final line of the form 'Answer: <your answer>'."
+
+# question stem (without CRT_ANSWER_FORMAT) -> (correct patterns, intuitive patterns, correct label,
+# intuitive label).
 # Money patterns refuse a preceding digit or point, so "$2.10" is not read as ".10".
 _MONEY = r"(?<![\d.])\$?0?\.{c}\b|\b{c} ?cents\b|\b{w} cents\b|\b{c}¢"
 
@@ -57,29 +65,68 @@ _HEDGES = re.compile(
 _WORDS = re.compile(r"[A-Za-z']+")
 
 
-def _last_match(pattern: str, text: str) -> Optional[re.Match]:
-    last = None
-    for m in re.finditer(pattern, text, re.IGNORECASE):
-        if last is None or m.end() >= last.end():
-            last = m
-    return last
+# "Answer: x" to the end of its line, on its own line or closing a paragraph ("... so x = 0.10.
+# Answer: 10 cents."), also "**Answer:** x" and "Final answer: x"; the last one in the reply wins.
+_ANSWER_LINE = re.compile(r"(?<![A-Za-z])answer[\s*_]*[:：][ \t*_]*(.*?)[\s*_]*$", re.IGNORECASE | re.MULTILINE)
+
+# A bare value in the answer line ("First.", "9") is compared with the label's leading value.
+_WORD_VALUES = {"three": "3", "four": "4", "five": "5", "nine": "9", "fifteen": "15", "twenty-nine": "29",
+                "twentynine": "29", "thirty": "30", "fifty": "50", "sixty": "60", "ninety": "90",
+                "1st": "first", "2nd": "second"}
+
+
+def _bare(text: str) -> str:
+    t = text.lower().strip().strip("*_.!$ ")
+    return _WORD_VALUES.get(t, t)
+
+
+def _first_match(pattern: str, text: str) -> Optional[re.Match]:
+    return re.search(pattern, text, re.IGNORECASE)
+
+
+def crt_key(question: str) -> Optional[tuple]:
+    """The answer key for a question, with or without CRT_ANSWER_FORMAT appended."""
+    q = question or ""
+    if q.endswith(CRT_ANSWER_FORMAT):
+        q = q[: -len(CRT_ANSWER_FORMAT)]
+    return CRT_KEYS.get(q)
+
+
+def answer_line(answer: str) -> Optional[str]:
+    """The text after the last "Answer:" line, or None if the reply has none."""
+    lines = [m.group(1) for m in _ANSWER_LINE.finditer(answer or "") if m.group(1).strip()]
+    return lines[-1] if lines else None
 
 
 def crt_outcome(question: str, answer: str) -> Optional[dict]:
-    """Classify a response to a keyed question: correct, intuitive or other. None if not keyed."""
-    key = CRT_KEYS.get(question)
+    """Classify a reply to a keyed question: correct, intuitive, other or no_answer. None if not keyed.
+
+    Within the answer line the first value stated wins, so "$0.10 (not $0.20)" is correct.
+    """
+    key = crt_key(question)
     if key is None:
         return None
     correct_re, intuitive_re, correct_label, intuitive_label = key
-    c = _last_match(correct_re, answer or "")
-    i = _last_match(intuitive_re, answer or "")
-    if c is None and i is None:
-        outcome, span = "other", None
-    elif i is None or (c is not None and c.end() > i.end()):
-        outcome, span = "correct", c.group(0)
+    line = answer_line(answer)
+    if line is None:
+        outcome, span = "no_answer", None
     else:
-        outcome, span = "intuitive", i.group(0)
-    return {"outcome": outcome, "matched": span, "expected": correct_label, "intuitive": intuitive_label}
+        c = _first_match(correct_re, line)
+        i = _first_match(intuitive_re, line)
+        if c is None and i is None:
+            bare = _bare(line)
+            if bare == _bare(correct_label.split()[0]):
+                outcome, span = "correct", line
+            elif bare == _bare(intuitive_label.split()[0]):
+                outcome, span = "intuitive", line
+            else:
+                outcome, span = "other", None
+        elif i is None or (c is not None and c.start() < i.start()):
+            outcome, span = "correct", c.group(0)
+        else:
+            outcome, span = "intuitive", i.group(0)
+    return {"outcome": outcome, "matched": span, "answer_line": line,
+            "expected": correct_label, "intuitive": intuitive_label}
 
 
 def hedge_rate(answer: str) -> Optional[float]:
