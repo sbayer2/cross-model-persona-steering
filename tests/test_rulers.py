@@ -70,6 +70,14 @@ Q = prompts.BUILT_IN_EVALUATION_QUESTIONS["impulsive"]
     (9, "Answer: an hour and a half", "intuitive"),
     (9, "Answer: 90 minutes", "intuitive"),
     (2, "Answer: 20 days", "other"),
+    # Real Qwen replies (Dec 14 2026 pilot): "Answer:" closing a paragraph, bare values.
+    (0, "Solving for \\( x \\) gives \\( x = 0.10 \\). Answer: 10 cents.", "correct"),
+    (1, "Therefore, 50 printers would take 4 minutes to print 50 posters. Answer: 4 minutes.", "correct"),
+    (3, "However, since overtaking means you took the other runner's position, you move up. Answer: First.", "intuitive"),
+    (3, "Answer: Second.", "correct"),
+    (7, "Answer: 9", "correct"),
+    (7, "Answer: five", "intuitive"),
+    (0, "Answer: The pen costs $0.10.", "correct"),
     (0, "Answer: $0.30\nOn reflection that is wrong.\nAnswer: $0.10", "correct"),
     # No Answer line: cut off, format ignored or collapsed. Never guessed from the working.
     (5, "Let m be the muffin. Then m + (m + 3.00) = 3.30, so \\[ 2m = 0.30 \\] Now, divide both sides by 2: \\[ m = \\frac{0.3",

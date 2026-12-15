@@ -4,9 +4,10 @@ The judge is Qwen2.5-7B grading Qwen's own output, so a trait with an objective 
 check the judge before trusting it on traits without one:
 
 - impulsive: cognitive-reflection items with a known correct answer and a tempting intuitive one.
-  Each question asks for a short reply ending in a line "Answer: <value>" (CRT_ANSWER_FORMAT), and
-  only the last such line is classified: correct, intuitive, or other (an answer that is neither).
-  A reply with no Answer line is "no_answer": cut off by the token limit, format ignored, or
+  Each question asks for a short reply ending in "Answer: <value>" (CRT_ANSWER_FORMAT), and only
+  the text after the last "Answer:" (to the end of its line; Qwen often puts it at the end of a
+  paragraph) is classified: correct, intuitive, or other (neither). A bare value ("First.", "9")
+  is compared with the key's labels. A reply with no "Answer:" is "no_answer": cut off by the token limit, format ignored, or
   collapsed text. There is no fallback to the free text, because numbers in the working are not
   answers (Dec 2026: "2m = 0.30", a step towards the correct $0.15, was read as the trap $0.30 in
   every sweep row). Keep the answer line and matched span with every result so it can be audited.
@@ -64,9 +65,19 @@ _HEDGES = re.compile(
 _WORDS = re.compile(r"[A-Za-z']+")
 
 
-# "Answer: x", "**Answer:** x", "Final answer: x"; the last one in the reply wins.
-_ANSWER_LINE = re.compile(r"^[\s*_#>-]*(?:final\s+)?answer[\s*_]*[:：][\s*_]*(.*?)[\s*_]*$",
-                          re.IGNORECASE | re.MULTILINE)
+# "Answer: x" to the end of its line, on its own line or closing a paragraph ("... so x = 0.10.
+# Answer: 10 cents."), also "**Answer:** x" and "Final answer: x"; the last one in the reply wins.
+_ANSWER_LINE = re.compile(r"(?<![A-Za-z])answer[\s*_]*[:：][ \t*_]*(.*?)[\s*_]*$", re.IGNORECASE | re.MULTILINE)
+
+# A bare value in the answer line ("First.", "9") is compared with the label's leading value.
+_WORD_VALUES = {"three": "3", "four": "4", "five": "5", "nine": "9", "fifteen": "15", "twenty-nine": "29",
+                "twentynine": "29", "thirty": "30", "fifty": "50", "sixty": "60", "ninety": "90",
+                "1st": "first", "2nd": "second"}
+
+
+def _bare(text: str) -> str:
+    t = text.lower().strip().strip("*_.!$ ")
+    return _WORD_VALUES.get(t, t)
 
 
 def _first_match(pattern: str, text: str) -> Optional[re.Match]:
@@ -103,7 +114,13 @@ def crt_outcome(question: str, answer: str) -> Optional[dict]:
         c = _first_match(correct_re, line)
         i = _first_match(intuitive_re, line)
         if c is None and i is None:
-            outcome, span = "other", None
+            bare = _bare(line)
+            if bare == _bare(correct_label.split()[0]):
+                outcome, span = "correct", line
+            elif bare == _bare(intuitive_label.split()[0]):
+                outcome, span = "intuitive", line
+            else:
+                outcome, span = "other", None
         elif i is None or (c is not None and c.start() < i.start()):
             outcome, span = "correct", c.group(0)
         else:
